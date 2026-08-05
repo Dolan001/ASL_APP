@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../services/ble_service.dart';
@@ -14,6 +13,32 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
   final BLEService _ble = BLEService();
   bool _scanned = false;
 
+  Future<void> _handleCapture(BarcodeCapture capture) async {
+    if (_scanned) return;
+    for (final barcode in capture.barcodes) {
+      final rawValue = barcode.rawValue;
+      if (rawValue == null || !rawValue.startsWith('ASL://')) continue;
+      _scanned = true;
+      try {
+        await _ble.saveDeviceFromQR(rawValue);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content:
+                  Text('QR credentials saved. Connect to verify the device.')),
+        );
+        Navigator.pop(context, true);
+      } on FormatException catch (error) {
+        _scanned = false;
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message.toString())),
+        );
+      }
+      return;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -24,25 +49,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
         children: [
           Expanded(
             child: MobileScanner(
-              onDetect: (capture) {
-                if (_scanned) return;
-                final List<Barcode> barcodes = capture.barcodes;
-                for (final barcode in barcodes) {
-                  final String? rawValue = barcode.rawValue;
-                  if (rawValue != null && rawValue.startsWith('ASL://')) {
-                    _scanned = true;
-                    _ble.saveDeviceFromQR(rawValue).then((_) {
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Device paired successfully')),
-                        );
-                        Navigator.pop(context, true);
-                      }
-                    });
-                    break;
-                  }
-                }
-              },
+              onDetect: _handleCapture,
             ),
           ),
           Container(

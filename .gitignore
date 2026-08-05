@@ -38,3 +38,7 @@ venv/
 *.key
 secrets/
 credentials/
+
+# QR stickers are bearer credentials. Active stickers are generated only in
+# the firmware project's ignored ssl/qr_codes directory.
+stickers/

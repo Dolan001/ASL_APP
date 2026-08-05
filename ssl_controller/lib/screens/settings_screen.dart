@@ -1,0 +1,148 @@
+import 'package:flutter/material.dart';
+import '../services/dual_storage_service.dart';
+import '../services/ble_service.dart';
+import 'qr_scanner_screen.dart';
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final DualStorageService _storage = DualStorageService();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: FutureBuilder<List<String>>(
+        future: _storage.getAllStoredMacs(),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          final macs = snapshot.data!;
+          final isPaired = macs.isNotEmpty;
+
+          return ListView(
+            padding: const EdgeInsets.all(16.0),
+            children: [
+              const Text(
+                'Paired Devices',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              if (!isPaired)
+                const Text('No paired devices. Scan QR code to pair.',
+                    style: TextStyle(color: Colors.grey))
+              else
+                ...macs.map((mac) => Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.bluetooth_connected,
+                            color: Colors.blue),
+                        title: const Text('ASL Device'),
+                        subtitle: Text('MAC: $mac'),
+                      ),
+                    )),
+
+              const SizedBox(height: 32),
+
+              // Scan New QR Code
+              ElevatedButton.icon(
+                onPressed: () => _scanQR(),
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Scan New QR Code'),
+              ),
+
+              const SizedBox(height: 24),
+              const Divider(),
+              const SizedBox(height: 16),
+
+              // Danger Zone
+              const Text(
+                'Danger Zone',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.red,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Unpairing will remove all pairing data. You will need to scan the QR code again.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton.icon(
+                onPressed: isPaired ? () => _showUnpairDialog() : null,
+                icon: const Icon(Icons.delete_forever, color: Colors.white),
+                label: const Text('Unpair All Devices'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _scanQR() async {
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const QRScannerScreen()),
+    );
+    if (result == true) {
+      setState(() {});
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('New device paired successfully')),
+        );
+        // Return to ControlPanelScreen
+        Navigator.pop(context);
+      }
+    }
+  }
+
+  void _showUnpairDialog() {
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Unpair All Devices?'),
+        content: const Text(
+          'This will permanently remove all pairing data from this phone. '
+          'You will need to scan the QR code on your ASL device box again.\n\n'
+          'Are you sure?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              await BLEService().unpairAll();
+              if (!mounted || !dialogContext.mounted) return;
+              Navigator.pop(dialogContext); // Close dialog
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('All devices unpaired successfully'),
+                  backgroundColor: Colors.red,
+                ),
+              );
+              // Return to ControlPanelScreen (welcome page)
+              Navigator.pop(context);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Unpair', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+}
