@@ -8,10 +8,10 @@
 #
 # Prerequisites:
 #   1. Flutter SDK installed and in PATH
-#   2. Run this script from /Users/dolanbairagi/Documents/PlatformIO/Projects/SSL-APP/
+#   2. Run this script from /Users/dolanbairagi/Documents/PlatformIO/Projects/ASL-APP/
 #
 # Usage:
-#   cd SSL-APP
+#   cd ASL-APP
 #   zsh setup_app.sh
 # ============================================================
 

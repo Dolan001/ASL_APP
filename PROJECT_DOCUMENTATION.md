@@ -1,6 +1,6 @@
 # ASL Controller — Flutter App Documentation
 
-Last updated: 2026-08-05
+Last updated: 2026-09-03
 
 ## Purpose
 
@@ -12,13 +12,13 @@ AES-256-GCM encrypted alarm and control commands.
 Firmware project:
 
 ```text
-/Users/dolanbairagi/Documents/PlatformIO/Projects/ssl
+/Users/dolanbairagi/Documents/PlatformIO/Projects/ASL
 ```
 
 Protocol specification:
 
 ```text
-/Users/dolanbairagi/Documents/PlatformIO/Projects/ssl/PROTOCOL_V3.md
+/Users/dolanbairagi/Documents/PlatformIO/Projects/ASL/PROTOCOL_V3.md
 ```
 
 The old `CHECK`, `CHALLENGE`, `RESPONSE`, token, passkey, batch-secret, and
@@ -94,14 +94,14 @@ Validation rules:
 The only active sticker generator is the firmware PlatformIO upload hook:
 
 ```text
-/Users/dolanbairagi/Documents/PlatformIO/Projects/ssl/scripts/generate_device_config.py
+/Users/dolanbairagi/Documents/PlatformIO/Projects/ASL/scripts/generate_device_config.py
 ```
 
 An explicit firmware upload detects the connected board, creates or reuses its
 credential, and creates:
 
 ```text
-/Users/dolanbairagi/Documents/PlatformIO/Projects/ssl/qr_codes/asl_<compact-mac>.svg
+/Users/dolanbairagi/Documents/PlatformIO/Projects/ASL/qr_codes/asl_<compact-mac>.svg
 ```
 
 There is no app-side QR generator or active sticker. The firmware record,
@@ -233,7 +233,7 @@ Use Java 17:
 /Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home
 ```
 
-From `SSL-APP/ssl_controller`:
+From `ASL-APP/ssl_controller`:
 
 ```bash
 /Users/dolanbairagi/develop/flutter/bin/flutter analyze

@@ -86,7 +86,7 @@ sudo xcodebuild -license accept
 
 ```bash
 # Create project
-cd /Users/dolanbairagi/Documents/PlatformIO/Projects/SSL-APP
+cd /Users/dolanbairagi/Documents/PlatformIO/Projects/ASL-APP
 flutter create --org com.yourcompany ssl_controller
 
 cd ssl_controller
@@ -100,7 +100,7 @@ flutter build apk --debug
 ## 2. Project Structure
 
 ```
-SSL-APP/ssl_controller/
+ASL-APP/ssl_controller/
 ├── android/                          # Android-specific config
 │   └── app/src/main/AndroidManifest.xml  # BLE permissions
 ├── ios/                              # iOS-specific config
@@ -1444,7 +1444,7 @@ bool verifyResponse(String hashHex) {
 
 ### Android APK
 ```bash
-cd /Users/dolanbairagi/Documents/PlatformIO/Projects/SSL-APP/ssl_controller
+cd /Users/dolanbairagi/Documents/PlatformIO/Projects/ASL-APP/ssl_controller
 flutter build apk --release
 # Output: build/app/outputs/flutter-apk/app-release.apk
 ```
@@ -1462,7 +1462,7 @@ flutter build ios --release
 
 All code is planned. **Ready to execute?**
 
-I will create the `SSL-APP/ssl_controller/` folder and write all files:
+I will create the `ASL-APP/ssl_controller/` folder and write all files:
 1. `main.dart`
 2. `ble_uuids.dart`
 3. `ble_service.dart`

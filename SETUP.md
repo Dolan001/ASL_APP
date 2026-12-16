@@ -30,7 +30,7 @@ For iOS:
 ## 2. Generate & Configure the Project
 
 ```bash
-cd /Users/dolanbairagi/Documents/PlatformIO/Projects/SSL-APP
+cd /Users/dolanbairagi/Documents/PlatformIO/Projects/ASL-APP
 zsh setup_app.sh
 ```
 
@@ -130,4 +130,4 @@ Also remove or comment out **all** `BLESecurity`, `setStaticPIN`, and bonding co
 | Auth always fails | Ensure token matches exactly (case-sensitive) |
 | Background task not firing | Android Battery Optimization may block it |
 | iOS build fails | Check signing team in Xcode |
- 
+

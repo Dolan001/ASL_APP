@@ -6,7 +6,7 @@ and the recovery procedure that successfully built and installed the app.
 ## Project and Tool Paths
 
 - Flutter project:
-  `/Users/dolanbairagi/Documents/PlatformIO/Projects/SSL-APP/ssl_controller`
+  `/Users/dolanbairagi/Documents/PlatformIO/Projects/ASL-APP/ssl_controller`
 - Flutter:
   `/Users/dolanbairagi/develop/flutter/bin/flutter`
 - Dart:
@@ -49,7 +49,7 @@ unreliable packaging run.
 Run these commands from the Flutter project directory:
 
 ```bash
-cd /Users/dolanbairagi/Documents/PlatformIO/Projects/SSL-APP/ssl_controller
+cd /Users/dolanbairagi/Documents/PlatformIO/Projects/ASL-APP/ssl_controller
 ```
 
 ### 1. Stop Gradle daemons

@@ -1,6 +1,6 @@
 # ASL Controller — Current Project Status
 
-Last updated: 2026-08-05
+Last updated: 2026-09-03
 
 ## Current State
 
@@ -74,7 +74,7 @@ ASL://<BASE_MAC>/<DEVICE_SECRET>/<DEVICE_ID>
 Active generated sticker (firmware project only):
 
 ```text
-/Users/dolanbairagi/Documents/PlatformIO/Projects/ssl/qr_codes/asl_6825dd31fa48.svg
+/Users/dolanbairagi/Documents/PlatformIO/Projects/ASL/qr_codes/asl_6825dd31fa48.svg
 ```
 
 The app-side generator has been removed. Old stickers and the phone's old
@@ -164,7 +164,7 @@ Full runbook: [APK_BUILD_TROUBLESHOOTING.md](APK_BUILD_TROUBLESHOOTING.md).
 ## Build Commands
 
 ```bash
-cd /Users/dolanbairagi/Documents/PlatformIO/Projects/SSL-APP/ssl_controller
+cd /Users/dolanbairagi/Documents/PlatformIO/Projects/ASL-APP/ssl_controller
 
 /Users/dolanbairagi/develop/flutter/bin/flutter analyze
 /Users/dolanbairagi/develop/flutter/bin/flutter test
