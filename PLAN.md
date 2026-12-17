@@ -1,5 +1,12 @@
 # SSL Controller — Flutter App Development Plan
 
+> Historical plan only. Its token entry, plaintext challenge-response,
+> background auto-connect, `SSL` name, and sample source code are superseded by
+> the implemented ASL public-key QR pairing and protocol-v3 app. For current
+> behavior and build instructions, use [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md)
+> and [SETUP.md](SETUP.md). Do not copy code from this plan into the active app
+> or ESP32 firmware.
+
 ## Overview
 Mobile app for controlling the SSL (Secure BLE Lock) ESP32 device. Replaces generic Serial Bluetooth Terminal with a purpose-built app that handles challenge-response authentication, auto-connect, and a clean control interface.
 

@@ -165,7 +165,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Scan the QR sticker on your ASL device box to pair.',
+                  'Scan the public-key QR sticker, then open pairing with pins 13 and 14.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.grey),
                 ),
@@ -198,7 +198,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Paired to ASL',
+                            'ASL device saved',
                             style: TextStyle(fontWeight: FontWeight.bold),
                           ),
                           Text(
@@ -324,9 +324,11 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  _state.statusMessage.contains('Unknown')
-                      ? 'Scan QR code on your ASL device box to pair'
-                      : 'Tap the Authenticate button',
+                  _state.statusMessage.contains('Pair')
+                      ? _state.statusMessage
+                      : _state.statusMessage.contains('Unknown')
+                          ? 'Scan the public-key QR code on your ASL device box'
+                          : 'Tap the Authenticate button',
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Colors.grey),
                 ),
@@ -352,7 +354,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
             children: [
               _buildButton('Authenticate', Icons.vpn_key, Colors.purple,
                   onPressed: () => _reAuth()),
-              _buildButton('Reset', Icons.restore, Colors.brown,
+              _buildButton('Reboot', Icons.restore, Colors.brown,
                   requireAuth: true, onPressed: () => _showResetConfirmation()),
               _buildButton('Alarm ON', Icons.notifications_active, Colors.green,
                   requireAuth: true, onPressed: () => _ble.sendCommand('aon')),
@@ -406,9 +408,11 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Reset Device?'),
+        title: const Text('Reboot Device?'),
         content: const Text(
-            'This will clear all settings and reboot the ESP32. Are you sure?'),
+            'This reboots the ESP32 and keeps its pairing. To clear pairing, '
+            'hold GPIO 13 connected to GPIO 14 for 5 seconds while ignition '
+            'is off.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),
@@ -418,7 +422,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
               _ble.sendCommand('factoryreset');
               Navigator.pop(context);
             },
-            child: const Text('Reset', style: TextStyle(color: Colors.red)),
+            child: const Text('Reboot', style: TextStyle(color: Colors.red)),
           ),
         ],
       ),

@@ -20,6 +20,39 @@ class DualStorageService {
   String _backupKey(String mac) => 'asl_backup_${_normalizeMac(mac)}';
   String _deviceIdKey(String mac) => 'asl_deviceid_${_normalizeMac(mac)}';
   String _backupIdKey(String mac) => 'asl_backupid_${_normalizeMac(mac)}';
+  String _publicKeyKey(String mac) => 'asl_public_${_normalizeMac(mac)}';
+  String _pendingKey(String mac) => 'asl_pending_${_normalizeMac(mac)}';
+
+  Future<void> savePendingSecret(String mac, String secret) =>
+      _secure.write(key: _pendingKey(mac), value: secret);
+
+  Future<String?> getPendingSecret(String mac) =>
+      _secure.read(key: _pendingKey(mac));
+
+  Future<void> clearPendingSecret(String mac) =>
+      _secure.delete(key: _pendingKey(mac));
+
+  Future<void> clearDeviceSecret(String mac) async {
+    await _secure.delete(key: _deviceKey(mac));
+    await clearPendingSecret(mac);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_backupKey(mac));
+    await prefs.remove('asl_paired_secret');
+  }
+
+  Future<void> savePairingIdentity(
+      String mac, String deviceId, String publicKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('asl_paired_mac', mac);
+    await prefs.setBool('asl_is_paired', true);
+    await prefs.setString(_publicKeyKey(mac), publicKey);
+    await saveDeviceId(mac, deviceId);
+  }
+
+  Future<String?> getPairingPublicKey(String mac) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_publicKeyKey(mac));
+  }
 
   // === Write to BOTH storages ===
   Future<void> saveDeviceSecret(String mac, String secret) async {
@@ -93,6 +126,7 @@ class DualStorageService {
     if (mac != null && mac.isNotEmpty) {
       await _secure.delete(key: _deviceKey(mac));
       await _secure.delete(key: _deviceIdKey(mac));
+      await clearPendingSecret(mac);
     }
 
     // Clear all SharedPreferences
@@ -103,7 +137,9 @@ class DualStorageService {
     // Clear any backup keys
     final allKeys = prefs.getKeys();
     for (final key in allKeys) {
-      if (key.startsWith('asl_backup_') || key.startsWith('asl_backupid_')) {
+      if (key.startsWith('asl_backup_') ||
+          key.startsWith('asl_backupid_') ||
+          key.startsWith('asl_public_')) {
         await prefs.remove(key);
       }
     }
@@ -111,8 +147,10 @@ class DualStorageService {
 
   Future<void> removeDevice(String mac) async {
     await _secure.delete(key: _deviceKey(mac));
+    await clearPendingSecret(mac);
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_backupKey(mac));
+    await prefs.remove(_publicKeyKey(mac));
   }
 
   Future<List<String>> getAllStoredMacs() async {

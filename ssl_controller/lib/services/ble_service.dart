@@ -48,6 +48,9 @@ class BLEService {
   String _lastKnownMac = '';
   String? _lastKnownSecret;
   String? _deviceId;
+  String? _pairPublicKey;
+  String? _pendingPairSecret;
+  String? _expectedPairReceipt;
   bool _isAuthenticating = false;
   String? _expectedServerProof;
   Uint8List? _sessionKey;
@@ -55,6 +58,7 @@ class BLEService {
   int _expectedServerSequence = 1;
   bool _isSendingSecureCommand = false;
   bool _protocolMismatch = false;
+  int _negotiatedMtu = 23;
 
   // Auto-reconnect timer
   Timer? _autoScanTimer;
@@ -122,7 +126,10 @@ class BLEService {
     String? mac = await _storage.getPairedMac();
     if (mac != null && mac.isNotEmpty) {
       String? secret = await _storage.getDeviceSecret(mac);
+      secret ??= await _storage.getPendingSecret(mac);
       String? deviceId = await _storage.getDeviceId(mac);
+      _pairPublicKey = await _storage.getPairingPublicKey(mac);
+      _lastKnownMac = mac;
       if (secret != null && secret.isNotEmpty) {
         _lastKnownMac = mac;
         _lastKnownSecret = secret;
@@ -198,8 +205,8 @@ class BLEService {
       await device.connect(autoConnect: false, mtu: null);
       _device = device;
 
-      await device.requestMtu(517);
-      _log('> MTU requested: 517');
+      _negotiatedMtu = await device.requestMtu(517);
+      _log('> BLE MTU negotiated: $_negotiatedMtu');
 
       _connSub?.cancel();
       _connSub = device.connectionState.listen((state) {
@@ -248,10 +255,13 @@ class BLEService {
       }
       if (_deviceSecret == null || _deviceSecret!.isEmpty) {
         _deviceSecret = await _storage.getDeviceSecret(_lastKnownMac);
+        _deviceSecret ??= await _storage.getPendingSecret(_lastKnownMac);
       }
       // Notifications are active before the first protocol command.
       await Future.delayed(const Duration(milliseconds: 350));
-      await _sendPlain('HELLO');
+      await _sendPlain(_deviceSecret == null && _pairPublicKey != null
+          ? 'PAIR_HELLO'
+          : 'HELLO');
       _verificationTimeout?.cancel();
       _verificationTimeout = Timer(const Duration(seconds: 5), () {
         if (_state.isConnected && _currentMac.isEmpty) {
@@ -437,9 +447,12 @@ class BLEService {
 
     if (_deviceSecret == null || _deviceSecret!.isEmpty) {
       _isAuthenticating = false;
-      _updateStatus('No secret for this device. Scan QR code.');
-      _log(
-          'ERROR: No device secret stored (MAC: $_currentMac, cache: $_lastKnownMac)');
+      if (_pairPublicKey != null) {
+        _updateStatus('Starting encrypted first pairing...');
+        await _sendPlain('PAIR_HELLO');
+      } else {
+        _updateStatus('Scan the new public-key QR code.');
+      }
       return;
     }
 
@@ -483,13 +496,71 @@ class BLEService {
         await disconnect();
         return;
       }
-    } else if (msg.startsWith('AUTH_OK:')) {
+    } else if (msg.startsWith('AUTH_OK:') || msg.startsWith('PAIR_OK:')) {
       _log('< AUTH_OK:[proof hidden]');
     } else {
       _log('< $msg');
     }
 
-    if (msg.startsWith('HELLO|')) {
+    if (msg.startsWith('PAIR_READY|')) {
+      final parts = msg.split('|');
+      if (parts.length != 4 ||
+          _pairPublicKey == null ||
+          _normalizeMac(parts[1]) != _normalizeMac(_lastKnownMac) ||
+          parts[2] != _deviceId ||
+          !RegExp(r'^[0-9a-f]{32}$').hasMatch(parts[3])) {
+        _updateStatus('Pairing identity mismatch');
+        await disconnect();
+        return;
+      }
+      _pendingPairSecret = CryptoService.generatePairingSecret();
+      _expectedPairReceipt =
+          CryptoService.pairingReceipt(_pendingPairSecret!, parts[3]);
+      try {
+        await _storage.savePendingSecret(_lastKnownMac, _pendingPairSecret!);
+        final packet = await CryptoService.encryptPairingSecret(
+          secret: _pendingPairSecret!,
+          publicKeyHex: _pairPublicKey!,
+          challenge: parts[3],
+          mac: parts[1],
+          deviceId: parts[2],
+        );
+        if (utf8.encode(packet).length + 3 > _negotiatedMtu) {
+          throw StateError('BLE MTU too small for encrypted pairing');
+        }
+        _updateStatus('Sending encrypted pairing secret...');
+        await _sendPlain(packet);
+      } catch (error) {
+        _updateStatus('Encrypted pairing failed');
+        _log('ERROR: Pairing encryption failed: $error');
+        await disconnect();
+      }
+    } else if (msg.startsWith('PAIR_OK:')) {
+      final receipt = msg.substring(8).toLowerCase();
+      if (_pendingPairSecret == null ||
+          _expectedPairReceipt == null ||
+          !_constantTimeEquals(receipt, _expectedPairReceipt!)) {
+        _updateStatus('Pairing confirmation failed');
+        await disconnect();
+        return;
+      }
+      await _storage.saveDeviceSecret(_lastKnownMac, _pendingPairSecret!);
+      await _storage.clearPendingSecret(_lastKnownMac);
+      _deviceSecret = _pendingPairSecret;
+      _lastKnownSecret = _pendingPairSecret;
+      _pendingPairSecret = null;
+      _expectedPairReceipt = null;
+      _updateStatus('Paired. Authenticating...');
+      await _sendPlain('HELLO');
+    } else if (msg == 'PAIR_LOCKED' || msg == 'PAIR_REQUIRED') {
+      _updateStatus(_pairPublicKey == null
+          ? 'Remove the old pairing and scan the new public-key QR.'
+          : _deviceSecret != null
+              ? 'Old phone secret rejected. Scan the public-key QR again, then reset pins 13 and 14.'
+              : 'Hold pins 13 and 14 for 5 seconds, then reconnect within 90 seconds.');
+    } else if (msg == 'PAIR_FAIL') {
+      _updateStatus('Pairing failed. Retry within the pairing window.');
+    } else if (msg.startsWith('HELLO|')) {
       _verificationTimeout?.cancel();
       final parts = msg.split('|');
       if (parts.length != 4 || parts[1] != '3') {
@@ -517,6 +588,7 @@ class BLEService {
 
       _currentMac = reportedMac;
       String? storedSecret = await _storage.getDeviceSecret(_currentMac);
+      storedSecret ??= await _storage.getPendingSecret(_currentMac);
       String? storedId = await _storage.getDeviceId(_currentMac);
       final expectedMac = _lastKnownMac.isEmpty ||
           _normalizeMac(_lastKnownMac) == _normalizeMac(_currentMac);
@@ -594,6 +666,11 @@ class BLEService {
         return;
       }
       _state.isAuthenticated = true;
+      final pendingSecret = await _storage.getPendingSecret(_currentMac);
+      if (pendingSecret != null && pendingSecret == _deviceSecret) {
+        await _storage.saveDeviceSecret(_currentMac, pendingSecret);
+        await _storage.clearPendingSecret(_currentMac);
+      }
       _updateStatus('Authenticated');
       _log('< Authenticated');
     } else if (msg == 'AUTH_FAIL' || msg == 'AUTH_LOCKED') {
@@ -644,41 +721,36 @@ class BLEService {
   }
 
   Future<void> saveDeviceFromQR(String qrData) async {
-    // Parse and validate ASL://MAC/DEVICE_SECRET/DEVICE_ID.
+    // Parse ASL://MAC/DEVICE_ID/P256_PUBLIC_KEY. No shared secret is in QR.
     qrData = qrData.trim();
     if (!qrData.startsWith('ASL://')) {
       throw const FormatException('This is not an ASL device QR code.');
     }
     String rest = qrData.substring(6);
     List<String> parts = rest.split('/');
-    if (parts.length == 2) {
-      throw const FormatException(
-        'Obsolete ASL sticker. Use the replacement three-part QR code.',
-      );
-    }
     if (parts.length != 3) {
       throw const FormatException('Invalid ASL QR credential format.');
     }
 
     String mac = parts[0];
-    String deviceSecret = parts[1];
-    String deviceId = parts[2];
+    String deviceId = parts[1];
+    String publicKey = parts[2];
     final validMac =
         RegExp(r'^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$').hasMatch(mac);
-    final validSecret =
-        RegExp(r'^ASL-DEV-[A-Za-z0-9]{16,64}$').hasMatch(deviceSecret);
+    final validPublicKey = RegExp(r'^[0-9a-fA-F]{128}$').hasMatch(publicKey);
     final validId = RegExp(r'^[A-Za-z0-9-]{8,64}$').hasMatch(deviceId);
-    if (!validMac || !validSecret || !validId) {
-      throw const FormatException('Invalid ASL QR credential format.');
+    if (!validMac || !validPublicKey || !validId) {
+      throw const FormatException('Invalid ASL public-key QR format.');
     }
-    await _storage.saveDeviceSecret(mac, deviceSecret);
-    await _storage.saveDeviceId(mac, deviceId);
-    _deviceSecret = deviceSecret;
+    await _storage.clearDeviceSecret(mac);
+    await _storage.savePairingIdentity(mac, deviceId, publicKey.toLowerCase());
+    _pairPublicKey = publicKey.toLowerCase();
+    _deviceSecret = null;
     _deviceId = deviceId;
     _currentMac = mac;
     _lastKnownMac = mac;
-    _lastKnownSecret = deviceSecret;
-    _log('> Device saved from QR: $mac, id=$deviceId');
+    _lastKnownSecret = null;
+    _log('> Public device identity saved from QR: $mac, id=$deviceId');
   }
 
   Future<bool> isPaired() async {
@@ -702,6 +774,9 @@ class BLEService {
     _currentMac = '';
     _deviceSecret = null;
     _deviceId = null;
+    _pairPublicKey = null;
+    _pendingPairSecret = null;
+    _expectedPairReceipt = null;
     _isAuthenticating = false;
     _expectedServerProof = null;
     _clearSecureSession();
@@ -765,6 +840,9 @@ class BLEService {
     // Clear auth flags to prevent "already in progress" leaks
     _isAuthenticating = false;
     _expectedServerProof = null;
+    _pendingPairSecret = null;
+    _expectedPairReceipt = null;
+    _negotiatedMtu = 23;
     _clearSecureSession();
     _verificationTimeout?.cancel();
     _authenticationTimeout?.cancel();

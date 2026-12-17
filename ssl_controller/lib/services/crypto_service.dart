@@ -4,9 +4,72 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as legacy_crypto;
 import 'package:cryptography/cryptography.dart';
+import 'package:pointycastle/pointycastle.dart' as pc;
 
 class CryptoService {
   static final AesGcm _aesGcm = AesGcm.with256bits();
+
+  static String generatePairingSecret() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(24, (_) => random.nextInt(256));
+    return 'ASL-DEV-${base64Url.encode(bytes).replaceAll('=', '')}';
+  }
+
+  static Future<String> encryptPairingSecret({
+    required String secret,
+    required String publicKeyHex,
+    required String challenge,
+    required String mac,
+    required String deviceId,
+  }) async {
+    if (!RegExp(r'^[0-9a-fA-F]{128}$').hasMatch(publicKeyHex) ||
+        !RegExp(r'^[0-9a-f]{32}$').hasMatch(challenge) ||
+        utf8.encode(secret).length != 40) {
+      throw const FormatException('Invalid pairing inputs');
+    }
+    final domain = pc.ECDomainParameters('secp256r1');
+    final publicBytes = _hexToBytes(publicKeyHex);
+    final peerPoint = domain.curve.decodePoint([4, ...publicBytes]);
+    if (peerPoint == null ||
+        peerPoint.isInfinity ||
+        !(peerPoint * domain.n)!.isInfinity) {
+      throw const FormatException('Invalid device public key');
+    }
+    final random = Random.secure();
+    BigInt privateScalar;
+    do {
+      privateScalar = BigInt.parse(
+        _bytesToHex(List<int>.generate(32, (_) => random.nextInt(256))),
+        radix: 16,
+      );
+    } while (privateScalar == BigInt.zero || privateScalar >= domain.n);
+    final phonePoint = (domain.G * privateScalar)!;
+    final agreement = pc.ECDHBasicAgreement()
+      ..init(pc.ECPrivateKey(privateScalar, domain));
+    final shared = agreement.calculateAgreement(
+      pc.ECPublicKey(peerPoint, domain),
+    );
+    final sharedBytes = _hexToBytes(shared.toRadixString(16).padLeft(64, '0'));
+    final context = utf8.encode('ASL-PAIR-V1|$mac|$deviceId');
+    final digest = await Sha256().hash([
+      ...sharedBytes,
+      ..._hexToBytes(challenge),
+      ...context,
+    ]);
+    final iv = List<int>.generate(12, (_) => random.nextInt(256));
+    final box = await _aesGcm.encrypt(
+      utf8.encode(secret),
+      secretKey: SecretKeyData(digest.bytes),
+      nonce: iv,
+      aad: context,
+    );
+    return 'PAIR:${_bytesToHex(phonePoint.getEncoded(false).sublist(1))}:'
+        '${_bytesToHex(iv)}:${_bytesToHex(box.cipherText)}:'
+        '${_bytesToHex(box.mac.bytes)}';
+  }
+
+  static String pairingReceipt(String secret, String challenge) =>
+      _hmacSha256(secret, 'ASL-PAIR-OK|$challenge');
 
   static String generateClientNonce() {
     final random = Random.secure();

@@ -107,21 +107,23 @@ The successful retry completed with:
 Built build/app/outputs/flutter-apk/app-debug.apk
 ```
 
-## Install on the Connected Samsung Phone
+## Install on the Connected Pixel 7
 
 Confirm that the phone is visible:
 
 ```bash
-/Users/dolanbairagi/develop/flutter/bin/flutter devices
+/Users/dolanbairagi/Library/Android/sdk/platform-tools/adb devices
 ```
 
 Update-install the APK while preserving existing app data:
 
 ```bash
 /Users/dolanbairagi/Library/Android/sdk/platform-tools/adb \
-  -s R58M75QZ0EJ \
   install -r build/app/outputs/flutter-apk/app-debug.apk
 ```
+
+If `adb devices` shows more than one device, insert `-s <device-serial>` after
+`adb` in the install and launch commands.
 
 Expected result:
 
@@ -134,7 +136,6 @@ Launch the installed app:
 
 ```bash
 /Users/dolanbairagi/Library/Android/sdk/platform-tools/adb \
-  -s R58M75QZ0EJ \
   shell monkey \
   -p com.example.ssl_controller \
   -c android.intent.category.LAUNCHER \

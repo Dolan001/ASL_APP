@@ -72,7 +72,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Unpairing will remove all pairing data. You will need to scan the QR code again.',
+                'Unpairing removes this phone’s secret. To pair again, scan the public-key QR and physically reset pairing on the ESP32.',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
               const SizedBox(height: 12),
@@ -101,7 +101,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {});
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('New device paired successfully')),
+          const SnackBar(
+              content: Text(
+                  'Device identity saved. Complete pairing while the physical pairing window is open.')),
         );
         // Return to ControlPanelScreen
         Navigator.pop(context);
@@ -115,8 +117,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Unpair All Devices?'),
         content: const Text(
-          'This will permanently remove all pairing data from this phone. '
-          'You will need to scan the QR code on your ASL device box again.\n\n'
+          'This removes the secret from this phone. The ESP32 keeps its copy '
+          'until you hold GPIO 13 connected to GPIO 14 for 5 seconds while '
+          'ignition is off. Then scan the public-key QR and pair again.\n\n'
           'Are you sure?',
         ),
         actions: [

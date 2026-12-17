@@ -24,8 +24,8 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-              content:
-                  Text('QR credentials saved. Connect to verify the device.')),
+              content: Text(
+                  'Device identity saved. Hold pins 13 and 14 for 5 seconds, then connect within 90 seconds to pair.')),
         );
         Navigator.pop(context, true);
       } on FormatException catch (error) {
