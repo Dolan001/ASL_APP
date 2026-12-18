@@ -18,7 +18,10 @@ adb install -r build/app/outputs/flutter-apk/app-debug.apk
 ```
 
 The APK package name remains `com.example.ssl_controller`; its displayed
-Android app name is ASL. Run these commands from this Flutter project directory.
+Android app name is ASL Controller. Run these commands from this Flutter
+project directory.
+The launcher icon is the ASL lock monogram in navy and teal; the source art is
+in `../branding/`.
 
 ## Pair a newly flashed ESP32
 
@@ -32,9 +35,20 @@ Android app name is ASL. Run these commands from this Flutter project directory.
    verifies the receipt before starting normal authentication. Wait for
    **Authenticated**. Scanning a QR by itself only saves public identity.
 
-The app reconnects while open, offers manual search, Authenticate, Reboot,
-Alarm ON/OFF, and phone-side unpair. Reboot keeps the board pairing; unpair
-removes only the phone copy until the physical GPIO reset clears the ESP32.
+The app reconnects while open. Background reconnect is **off by default**;
+the user can enable it from **Settings → Background reconnect** after reading
+the confirmation. When enabled, an Android foreground service reconnects and
+authenticates while the UI is closed. It shows an ongoing notification and
+does not reopen the UI. Turning it off stops the service. The app offers manual
+search, Authenticate, Reboot, Alarm ON/OFF, and phone-side unpair. Reboot keeps
+the board pairing; unpair removes only the phone copy until the physical GPIO
+reset clears the ESP32.
+The control panel shows Authenticate only before authentication. After it
+succeeds, it shows Reboot and Alarm ON/OFF instead.
+Four different tones identify pairing, unpairing, authenticated connection,
+and authenticated link loss. They also play in the opted-in background service
+and use the phone's media volume. Routine foreground-service notification
+updates are silent.
 The current debug APK is for bench use; release signing is not configured.
 
 The old QR format containing a shared secret is rejected. A public-key QR

@@ -1,6 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../services/dual_storage_service.dart';
 import '../services/ble_service.dart';
+import '../theme/asl_colors.dart';
 import 'qr_scanner_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -12,6 +16,78 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final DualStorageService _storage = DualStorageService();
+  final BLEService _ble = BLEService();
+  bool _backgroundReconnectEnabled = false;
+  bool _backgroundPreferenceLoaded = false;
+  bool _backgroundPreferenceBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBackgroundPreference();
+  }
+
+  Future<void> _loadBackgroundPreference() async {
+    final enabled = await _ble.isBackgroundReconnectEnabled();
+    if (!mounted) return;
+    setState(() {
+      _backgroundReconnectEnabled = enabled;
+      _backgroundPreferenceLoaded = true;
+    });
+  }
+
+  Future<void> _changeBackgroundReconnect(bool enabled) async {
+    if (enabled) {
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Enable background reconnect?'),
+          content: const Text(
+            'ASL will keep an Android service and notification running. '
+            'When the app is closed, it will reconnect and authenticate '
+            'automatically. This uses more battery. If ignition is on and '
+            'your phone is in range, authentication can authorize that '
+            'ignition cycle.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Enable'),
+            ),
+          ],
+        ),
+      );
+      if (approved != true || !mounted) return;
+      final notification = await Permission.notification.request();
+      if (!notification.isGranted) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content:
+                Text('Allow notifications to enable background reconnect.'),
+          ));
+        }
+        return;
+      }
+    }
+
+    setState(() => _backgroundPreferenceBusy = true);
+    try {
+      await _ble.setBackgroundReconnectEnabled(enabled);
+      if (!mounted) return;
+      setState(() => _backgroundReconnectEnabled = enabled);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not change background reconnect: $error'),
+      ));
+    } finally {
+      if (mounted) setState(() => _backgroundPreferenceBusy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,7 +118,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ...macs.map((mac) => Card(
                       child: ListTile(
                         leading: const Icon(Icons.bluetooth_connected,
-                            color: Colors.blue),
+                            color: ASLColors.tealDark),
                         title: const Text('ASL Device'),
                         subtitle: Text('MAC: $mac'),
                       ),
@@ -56,6 +132,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: const Icon(Icons.qr_code_scanner),
                 label: const Text('Scan New QR Code'),
               ),
+
+              if (Platform.isAndroid) ...[
+                const SizedBox(height: 24),
+                SwitchListTile(
+                  title: const Text('Background reconnect'),
+                  subtitle: Text(isPaired
+                      ? 'Reconnect and authenticate while ASL is closed. '
+                          'Shows an ongoing notification.'
+                      : 'Pair an ASL device first.'),
+                  value: _backgroundReconnectEnabled,
+                  onChanged: isPaired &&
+                          _backgroundPreferenceLoaded &&
+                          !_backgroundPreferenceBusy
+                      ? _changeBackgroundReconnect
+                      : null,
+                ),
+              ],
 
               const SizedBox(height: 24),
               const Divider(),

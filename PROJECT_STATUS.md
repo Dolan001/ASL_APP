@@ -1,6 +1,6 @@
 # ASL Controller — Current Project Status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Integration result
 
@@ -25,15 +25,26 @@ these features. This is a bench integration result, not a vehicle release.
 - Secrets are kept in Flutter secure storage. Non-secret pairing metadata
   remains in SharedPreferences; older plaintext secret preferences migrate
   once and are deleted.
-- The app filters BLE scans on ASL name and service UUID, discovers the exact
-  GATT characteristics, and reconnects while the UI is open.
+- The app filters BLE scans on ASL name and service UUID and discovers the
+  exact GATT characteristics. It reconnects in the UI. Android background
+  reconnect is off by default and requires explicit Settings confirmation.
+  When enabled, a foreground service performs full authentication.
 - The main screen offers QR capture, manual search/connect, Authenticate,
   Reboot, Alarm ON/OFF, status display, and a diagnostic terminal. Settings
-  offers QR rescan and phone-side unpair.
-- The app does not force itself into the foreground after it has been closed.
-  Startup cancels an old WorkManager auto-connect task.
-- Android's displayed label is `ASL`. The package/application ID remains
-  `com.example.ssl_controller`.
+  offers QR rescan and phone-side unpair. Authenticate is visible only before
+  authentication; Reboot and alarm controls appear only after it succeeds.
+- Four short bundled tones distinguish pairing, unpairing, successful
+  authentication/connection, and an authenticated link disconnect. Background
+  handoff is silent. Event tones use media volume; the background connection
+  tone was observed playing on the Pixel 7.
+- The opted-in background service keeps an ongoing low-priority notification
+  and does not force the app UI open. Turning it off stops the service. Startup
+  cancels an old WorkManager auto-connect task.
+- Android's displayed label is `ASL Controller`. The package/application ID
+  remains `com.example.ssl_controller`.
+- The selected ASL lock monogram is installed as the launcher icon with navy
+  and teal colors. The Flutter theme uses the same palette, and the Pixel 7
+  app info screen showed the new icon and label.
 
 See [PROJECT_DOCUMENTATION.md](PROJECT_DOCUMENTATION.md) for the full workflow,
 storage, protocol, and build instructions.
@@ -69,6 +80,11 @@ but the installed debug build is not a production signing configuration.
 5. Complete vehicle electrical and safety testing with production-equivalent
    firmware and wiring; GPIO 25 remains a bench ignition source.
 6. Field-test iOS separately if iOS support is required.
+7. Test switch-off, swipe-away, screen-off, Bluetooth loss, and OS service-stop
+   recovery on the Pixel 7. Default-off, Settings consent, opt-in, and
+   Home-screen background authentication were verified on the updated APK.
+   Pair/unpair tones were wired to their success paths but were not triggered
+   on the paired bench device because that would reset its enrollment.
 
 See [ASL pairing risks](../ASL/PAIRING_SECURITY_RISKS.md) and the
 [production flash plan](../ASL/SECURE_PRODUCTION_FLASH.md). A copied public QR

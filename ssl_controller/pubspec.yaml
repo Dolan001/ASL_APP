@@ -21,6 +21,7 @@ dependencies:
   flutter_foreground_task: ^8.1.0
   permission_handler: ^11.0.1
   mobile_scanner: ^7.5.1
+  audioplayers: ^6.8.1
   cupertino_icons: ^1.0.2
 
 dev_dependencies:
@@ -30,3 +31,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/sounds/

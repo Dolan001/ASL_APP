@@ -5,6 +5,7 @@ import '../models/ble_device.dart';
 import '../models/device_state.dart';
 import '../services/ble_service.dart';
 import '../services/ble_logger.dart';
+import '../theme/asl_colors.dart';
 // SecureStorageService replaced by DualStorageService in BLEService
 import '../widgets/terminal_widget.dart';
 import 'qr_scanner_screen.dart';
@@ -17,7 +18,8 @@ class ControlPanelScreen extends StatefulWidget {
   State<ControlPanelScreen> createState() => _ControlPanelScreenState();
 }
 
-class _ControlPanelScreenState extends State<ControlPanelScreen> {
+class _ControlPanelScreenState extends State<ControlPanelScreen>
+    with WidgetsBindingObserver {
   final BLEService _ble = BLEService();
   final BleLogger _logger = BleLogger();
 
@@ -32,14 +34,30 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _requestPermissions();
-    _ble.initializeFromStorage().then((_) => _checkPairedStatus());
+    _restoreForegroundConnection();
     _stateSub = _ble.stateStream.listen((state) {
       if (mounted) setState(() => _state = state);
     });
     _devicesSub = _ble.devicesStream.listen((devices) {
       if (mounted) setState(() => _devices = devices);
     });
+  }
+
+  Future<void> _restoreForegroundConnection() async {
+    await _ble.initializeFromStorage();
+    await _checkPairedStatus();
+    if (mounted) await _ble.startForegroundService();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      unawaited(_ble.handoffToBackground());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_restoreForegroundConnection());
+    }
   }
 
   Future<void> _checkPairedStatus() async {
@@ -62,6 +80,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _stateSub?.cancel();
     _devicesSub?.cancel();
 
@@ -129,8 +148,9 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
                     _state.isAuthenticated ? 'Authenticated' : 'Unauthorized',
                     style: TextStyle(
                       fontSize: 12,
-                      color:
-                          _state.isAuthenticated ? Colors.blue : Colors.orange,
+                      color: _state.isAuthenticated
+                          ? ASLColors.tealDark
+                          : Colors.orange,
                     ),
                   ),
               ],
@@ -157,7 +177,8 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
             padding: const EdgeInsets.all(16.0),
             child: Column(
               children: [
-                const Icon(Icons.qr_code_scanner, size: 64, color: Colors.blue),
+                const Icon(Icons.qr_code_scanner,
+                    size: 64, color: ASLColors.tealDark),
                 const SizedBox(height: 16),
                 const Text(
                   'Welcome to ASL Controller',
@@ -191,7 +212,8 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.bluetooth_connected, color: Colors.blue),
+                    const Icon(Icons.bluetooth_connected,
+                        color: ASLColors.tealDark),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Column(
@@ -218,7 +240,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.blue.shade50,
+                      color: ASLColors.tealPale,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Row(
@@ -229,7 +251,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
                             valueColor: AlwaysStoppedAnimation<Color>(
-                              Colors.blue,
+                              ASLColors.tealDark,
                             ),
                           ),
                         ),
@@ -237,7 +259,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
                         Expanded(
                           child: Text(
                             _state.statusMessage,
-                            style: TextStyle(color: Colors.blue.shade700),
+                            style: const TextStyle(color: ASLColors.tealDark),
                           ),
                         ),
                       ],
@@ -352,14 +374,19 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
             runSpacing: 8,
             alignment: WrapAlignment.center,
             children: [
-              _buildButton('Authenticate', Icons.vpn_key, Colors.purple,
-                  onPressed: () => _reAuth()),
-              _buildButton('Reboot', Icons.restore, Colors.brown,
-                  requireAuth: true, onPressed: () => _showResetConfirmation()),
-              _buildButton('Alarm ON', Icons.notifications_active, Colors.green,
-                  requireAuth: true, onPressed: () => _ble.sendCommand('aon')),
-              _buildButton('Alarm OFF', Icons.notifications_off, Colors.red,
-                  requireAuth: true, onPressed: () => _ble.sendCommand('aoff')),
+              if (!_state.isAuthenticated)
+                _buildButton('Authenticate', Icons.vpn_key, ASLColors.teal,
+                    foregroundColor: ASLColors.navy,
+                    onPressed: () => _reAuth()),
+              if (_state.isAuthenticated) ...[
+                _buildButton('Reboot', Icons.restore, ASLColors.navy,
+                    onPressed: () => _showResetConfirmation()),
+                _buildButton(
+                    'Alarm ON', Icons.notifications_active, Colors.green,
+                    onPressed: () => _ble.sendCommand('aon')),
+                _buildButton('Alarm OFF', Icons.notifications_off, Colors.red,
+                    onPressed: () => _ble.sendCommand('aoff')),
+              ],
             ],
           ),
         ),
@@ -375,14 +402,14 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
   }
 
   Widget _buildButton(String label, IconData icon, Color color,
-      {bool requireAuth = false, required VoidCallback onPressed}) {
+      {Color foregroundColor = Colors.white, required VoidCallback onPressed}) {
     return ElevatedButton.icon(
-      onPressed: (requireAuth && !_state.isAuthenticated) ? null : onPressed,
+      onPressed: onPressed,
       icon: Icon(icon, size: 18),
       label: Text(label),
       style: ElevatedButton.styleFrom(
         backgroundColor: color,
-        foregroundColor: Colors.white,
+        foregroundColor: foregroundColor,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       ),
     );

@@ -78,10 +78,15 @@ enrolling again. Leave the GPIO 13–14 wire removed in normal use.
 ## 5. Normal use and troubleshooting
 
 When the app is open it scans and reconnects automatically; **SEARCH
-MANUALLY** and **Authenticate** provide explicit retry paths. Closing the app
-does not force it to reopen or reconnect in the background. The firmware's
-ignition authorization latch keeps an already authorized cycle active until
-ignition goes low.
+MANUALLY** and **Authenticate** provide explicit retry paths. Background
+reconnect starts **off**. To use it, open **Settings → Background reconnect**,
+read the confirmation, tap **Enable**, and grant notification permission.
+An ongoing notification then indicates the Android service. When the UI is
+closed, that service scans, reconnects, and authenticates without reopening
+ASL. Turn the switch off to stop the service. Scanning a new QR or unpairing
+also disables it. Android **Force stop** stops the service until ASL is opened
+again. The firmware's ignition authorization latch keeps an already authorized
+cycle active until ignition goes low.
 
 | Symptom | Check |
 |---|---|

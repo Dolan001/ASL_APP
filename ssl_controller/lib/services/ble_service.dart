@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
@@ -10,6 +11,7 @@ import 'crypto_service.dart';
 import 'dual_storage_service.dart';
 import 'ble_logger.dart';
 import 'foreground_task_service.dart';
+import 'event_sound_service.dart';
 
 class BLEService {
   static final BLEService _instance = BLEService._internal();
@@ -64,11 +66,48 @@ class BLEService {
   Timer? _autoScanTimer;
   bool _isAutoScanning = false;
   bool _autoScanCycleRunning = false;
+  int _autoScanGeneration = 0;
+  bool _backgroundHandoff = false;
+  bool _isBackgroundWorker = false;
+  bool _justPaired = false;
+  bool _isUnpairing = false;
+  final EventSoundService _sounds = EventSoundService();
 
   static const String targetDeviceName = 'ASL';
   static const String serviceUuid = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
   static const String rxUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
   static const String txUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+  static const String backgroundReconnectPreferenceKey =
+      'asl_background_reconnect_enabled';
+
+  Future<bool> isBackgroundReconnectEnabled() async {
+    if (!Platform.isAndroid) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(backgroundReconnectPreferenceKey) ?? false;
+  }
+
+  Future<void> setBackgroundReconnectEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!Platform.isAndroid && enabled) {
+      throw UnsupportedError('Background reconnect is Android-only');
+    }
+    await prefs.setBool(backgroundReconnectPreferenceKey, enabled);
+    if (!enabled) {
+      await _setReconnectRequested(false);
+      await stopForegroundService();
+      return;
+    }
+    try {
+      await startForegroundService();
+      if (!await FlutterForegroundTask.isRunningService) {
+        throw StateError('Android background service did not start');
+      }
+    } catch (_) {
+      await prefs.setBool(backgroundReconnectPreferenceKey, false);
+      await _setReconnectRequested(false);
+      rethrow;
+    }
+  }
 
   String _normalizeMac(String mac) => mac.replaceAll(':', '').toLowerCase();
 
@@ -117,12 +156,16 @@ class BLEService {
   }
 
   // === Initialize memory cache from persistent storage ===
-  Future<void> initializeFromStorage() async {
-    // Older builds started a scanner that could force the UI back into the
-    // foreground. Stop it during migration; reconnect only while the app is
-    // intentionally open.
-    await stopForegroundService();
-    await _setReconnectRequested(false);
+  Future<void> initializeFromStorage({bool backgroundWorker = false}) async {
+    _isBackgroundWorker = backgroundWorker;
+    _backgroundHandoff = false;
+    // The foreground UI owns BLE while visible. The service isolate takes
+    // ownership only after the UI has handed its connection off.
+    if (!backgroundWorker) {
+      await stopForegroundService();
+      await _setReconnectRequested(false);
+      _backgroundHandoff = false;
+    }
     String? mac = await _storage.getPairedMac();
     if (mac != null && mac.isNotEmpty) {
       String? secret = await _storage.getDeviceSecret(mac);
@@ -140,7 +183,9 @@ class BLEService {
         _deviceId = deviceId;
         _log('> Device ID restored: $deviceId');
       }
-      _startAutoScan();
+      if (!backgroundWorker || (secret != null && secret.isNotEmpty)) {
+        _startAutoScan();
+      }
     }
   }
 
@@ -203,6 +248,10 @@ class BLEService {
       connectingDevice = device;
 
       await device.connect(autoConnect: false, mtu: null);
+      if (_backgroundHandoff) {
+        await device.disconnect();
+        return;
+      }
       _device = device;
 
       _negotiatedMtu = await device.requestMtu(517);
@@ -245,7 +294,7 @@ class BLEService {
 
       _state.isConnected = true;
       _state.isAuthenticated = false;
-      await _setReconnectRequested(false);
+      if (!_isBackgroundWorker) await _setReconnectRequested(false);
       _updateStatus('Connected - Verifying device...');
       _log('< Connected');
 
@@ -281,26 +330,36 @@ class BLEService {
       _state.isConnected = false;
       _updateStatus('Connection failed: $e');
       _log('ERROR: Connection failed: $e');
-      _startAutoScan(); // Restart auto-scan on connection failure
+      if (!_backgroundHandoff) {
+        _startAutoScan(); // Restart auto-scan on connection failure
+      }
     }
   }
 
   // === FOREGROUND SERVICE ===
   Future<void> startForegroundService() async {
+    if (!await isBackgroundReconnectEnabled()) return;
+    final mac = await _storage.getPairedMac();
+    if (mac == null ||
+        mac.isEmpty ||
+        await _storage.getDeviceSecret(mac) == null) {
+      return;
+    }
     if (await FlutterForegroundTask.isRunningService) {
       _log('> Foreground service already running');
       return;
     }
 
-    _log('> Starting foreground service for background BLE scanning');
+    _log('> Starting foreground service for background BLE reconnect');
 
     FlutterForegroundTask.init(
       androidNotificationOptions: AndroidNotificationOptions(
         channelId: 'asl_foreground',
-        channelName: 'ASL Background Scan',
-        channelDescription: 'Scanning for ASL device when app is closed',
+        channelName: 'ASL Connection',
+        channelDescription: 'Keeps ASL authenticated when the app is closed',
         channelImportance: NotificationChannelImportance.LOW,
         priority: NotificationPriority.LOW,
+        onlyAlertOnce: true,
       ),
       iosNotificationOptions: const IOSNotificationOptions(
         showNotification: true,
@@ -308,19 +367,16 @@ class BLEService {
       ),
       foregroundTaskOptions: ForegroundTaskOptions(
         eventAction: ForegroundTaskEventAction.nothing(),
-        autoRunOnBoot: true,
+        autoRunOnBoot: false,
+        autoRunOnMyPackageReplaced: false,
         allowWakeLock: true,
         allowWifiLock: false,
       ),
     );
 
-    // Set the flag so foreground service knows to scan
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('asl_should_reconnect', true);
-
     await FlutterForegroundTask.startService(
       notificationTitle: 'ASL Controller',
-      notificationText: 'Scanning for ASL device...',
+      notificationText: 'Ready to reconnect when ASL is closed',
       callback: startForegroundTaskCallback,
     );
 
@@ -332,6 +388,42 @@ class BLEService {
       _log('> Stopping foreground service');
       await FlutterForegroundTask.stopService();
     }
+  }
+
+  Future<void> handoffToBackground() async {
+    _backgroundHandoff = true;
+    _stopAutoScan();
+    try {
+      await FlutterBluePlus.stopScan();
+    } catch (_) {
+      // Bluetooth may have been switched off while ASL was being backgrounded.
+    }
+    if (!await isBackgroundReconnectEnabled()) {
+      await _device?.disconnect();
+      _cleanup();
+      await _setReconnectRequested(false);
+      await stopForegroundService();
+      return;
+    }
+    if (_lastKnownMac.isEmpty ||
+        await _storage.getDeviceSecret(_lastKnownMac) == null) {
+      return;
+    }
+    await _device?.disconnect();
+    _cleanup();
+    await _setReconnectRequested(true);
+    FlutterForegroundTask.sendDataToTask('background');
+  }
+
+  Future<void> stopBackgroundWorker() async {
+    _backgroundHandoff = true;
+    _stopAutoScan();
+    try {
+      await FlutterBluePlus.stopScan();
+    } catch (_) {
+      // The adapter may already be off.
+    }
+    await _device?.disconnect();
   }
 
   // === AUTO-RECONNECT ===
@@ -383,6 +475,7 @@ class BLEService {
       return;
     }
     _autoScanCycleRunning = true;
+    final generation = _autoScanGeneration;
 
     try {
       _scannedDevices.clear();
@@ -391,12 +484,19 @@ class BLEService {
       _log('> Auto-scanning for ASL...');
 
       await FlutterBluePlus.stopScan();
-      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 2));
+      if (!_isAutoScanning || generation != _autoScanGeneration) return;
+      await FlutterBluePlus.startScan(
+        withServices: [Guid(serviceUuid)],
+        timeout: const Duration(seconds: 2),
+      );
 
       // Connect as soon as the scan listener reports a matching service rather
       // than waiting for the entire scan timeout.
       final deadline = DateTime.now().add(const Duration(seconds: 2));
-      while (!_state.isConnected && DateTime.now().isBefore(deadline)) {
+      while (_isAutoScanning &&
+          generation == _autoScanGeneration &&
+          !_state.isConnected &&
+          DateTime.now().isBefore(deadline)) {
         final asl = _scannedDevices.firstWhere(
           (d) =>
               d.name == targetDeviceName &&
@@ -404,6 +504,7 @@ class BLEService {
           orElse: () => BleDevice(name: '', deviceId: '', rssi: 0),
         );
         if (asl.name.isNotEmpty) {
+          if (!_isAutoScanning || generation != _autoScanGeneration) return;
           _log('> ASL found via auto-scan! Auto-connecting...');
           await FlutterBluePlus.stopScan();
           await connect(asl);
@@ -411,17 +512,23 @@ class BLEService {
         }
         await Future.delayed(const Duration(milliseconds: 100));
       }
+    } catch (error) {
+      _log('Reconnect scan failed: $error');
     } finally {
-      await FlutterBluePlus.stopScan();
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (_) {
+        // Bluetooth may have been switched off during the scan.
+      }
       _autoScanCycleRunning = false;
     }
   }
 
   void _stopAutoScan() {
     _isAutoScanning = false;
+    _autoScanGeneration++;
     _autoScanTimer?.cancel();
     _autoScanTimer = null;
-    _autoScanCycleRunning = false;
   }
 
   Future<void> authenticate() async {
@@ -546,6 +653,15 @@ class BLEService {
       }
       await _storage.saveDeviceSecret(_lastKnownMac, _pendingPairSecret!);
       await _storage.clearPendingSecret(_lastKnownMac);
+      _justPaired = true;
+      _sounds.play(ASLSoundEvent.pair);
+      if (!_isBackgroundWorker) {
+        try {
+          await startForegroundService();
+        } catch (error) {
+          _log('Background reconnect service unavailable: $error');
+        }
+      }
       _deviceSecret = _pendingPairSecret;
       _lastKnownSecret = _pendingPairSecret;
       _pendingPairSecret = null;
@@ -673,6 +789,8 @@ class BLEService {
       }
       _updateStatus('Authenticated');
       _log('< Authenticated');
+      if (!_justPaired) _sounds.play(ASLSoundEvent.connect);
+      _justPaired = false;
     } else if (msg == 'AUTH_FAIL' || msg == 'AUTH_LOCKED') {
       _isAuthenticating = false;
       _authenticationTimeout?.cancel();
@@ -742,6 +860,7 @@ class BLEService {
     if (!validMac || !validPublicKey || !validId) {
       throw const FormatException('Invalid ASL public-key QR format.');
     }
+    await setBackgroundReconnectEnabled(false);
     await _storage.clearDeviceSecret(mac);
     await _storage.savePairingIdentity(mac, deviceId, publicKey.toLowerCase());
     _pairPublicKey = publicKey.toLowerCase();
@@ -762,31 +881,37 @@ class BLEService {
   }
 
   Future<void> unpairAll() async {
-    // Stop foreground service first
-    await stopForegroundService();
-    // Disconnect so ESP32 restarts advertising
-    if (_state.isConnected) {
-      await disconnect();
+    _isUnpairing = true;
+    try {
+      // Stop foreground service first
+      await setBackgroundReconnectEnabled(false);
+      // Disconnect so ESP32 restarts advertising
+      if (_state.isConnected) {
+        await disconnect();
+      }
+      await _storage.unpairAll();
+      _sounds.play(ASLSoundEvent.unpair);
+      _lastKnownMac = '';
+      _lastKnownSecret = null;
+      _currentMac = '';
+      _deviceSecret = null;
+      _deviceId = null;
+      _pairPublicKey = null;
+      _pendingPairSecret = null;
+      _expectedPairReceipt = null;
+      _isAuthenticating = false;
+      _expectedServerProof = null;
+      _clearSecureSession();
+      _scannedDevices.clear();
+      _aslServiceDeviceIds.clear();
+      _devicesController.add([]);
+      _stopAutoScan();
+      _state.isConnected = false;
+      _stateController.add(_state);
+      _log('> All pairing data cleared');
+    } finally {
+      _isUnpairing = false;
     }
-    await _storage.unpairAll();
-    _lastKnownMac = '';
-    _lastKnownSecret = null;
-    _currentMac = '';
-    _deviceSecret = null;
-    _deviceId = null;
-    _pairPublicKey = null;
-    _pendingPairSecret = null;
-    _expectedPairReceipt = null;
-    _isAuthenticating = false;
-    _expectedServerProof = null;
-    _clearSecureSession();
-    _scannedDevices.clear();
-    _aslServiceDeviceIds.clear();
-    _devicesController.add([]);
-    _stopAutoScan();
-    _state.isConnected = false;
-    _stateController.add(_state);
-    _log('> All pairing data cleared');
   }
 
   Future<void> sendCommand(String cmd) async {
@@ -837,6 +962,11 @@ class BLEService {
   }
 
   void _cleanup() {
+    final wasAuthenticated = _state.isAuthenticated;
+    if (wasAuthenticated && !_backgroundHandoff && !_isUnpairing) {
+      _sounds.play(ASLSoundEvent.disconnect);
+    }
+    _justPaired = false;
     // Clear auth flags to prevent "already in progress" leaks
     _isAuthenticating = false;
     _expectedServerProof = null;
@@ -864,7 +994,7 @@ class BLEService {
     _stateController.add(_state);
 
     // Start reconnect immediately if we have a known device.
-    if (_lastKnownMac.isNotEmpty && !_protocolMismatch) {
+    if (_lastKnownMac.isNotEmpty && !_protocolMismatch && !_backgroundHandoff) {
       _log('> Reconnect scan starting now...');
       _startAutoScan();
     }

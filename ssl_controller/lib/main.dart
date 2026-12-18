@@ -2,16 +2,19 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:workmanager/workmanager.dart';
 import 'screens/control_panel_screen.dart';
 import 'services/background_service.dart';
+import 'theme/asl_colors.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterForegroundTask.initCommunicationPort();
   FlutterBluePlus.setLogLevel(LogLevel.info);
 
-  // Remove the legacy task that could wake/relaunch the UI. Reconnection is
-  // handled only while the user-facing app is running.
+  // Remove the legacy task that could wake/relaunch the UI. Optional
+  // background reconnect is handled by the foreground service.
   await Workmanager().initialize(callbackDispatcher);
   await Workmanager().cancelByUniqueName('aslAutoConnect');
 
@@ -24,9 +27,18 @@ class SSLApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'ASL',
+      title: 'ASL Controller',
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
+        colorScheme: ColorScheme.fromSeed(seedColor: ASLColors.navy).copyWith(
+          primary: ASLColors.navy,
+          secondary: ASLColors.teal,
+          surface: ASLColors.background,
+        ),
+        scaffoldBackgroundColor: ASLColors.background,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: ASLColors.background,
+          foregroundColor: ASLColors.navy,
+        ),
         useMaterial3: true,
       ),
       home: const PermissionGate(),
@@ -63,8 +75,6 @@ class _PermissionGateState extends State<PermissionGate> {
     final scan = await Permission.bluetoothScan.request();
     final connect = await Permission.bluetoothConnect.request();
     await Permission.location.request();
-    await Permission.notification.request();
-
     final granted = scan.isGranted && connect.isGranted;
     if (!mounted) return;
 
