@@ -71,6 +71,11 @@ class BLEService {
   bool _isBackgroundWorker = false;
   bool _justPaired = false;
   bool _isUnpairing = false;
+  bool _connectionInProgress = false;
+  String? _lastConnectionError;
+  String? get lastConnectionError => _lastConnectionError;
+  bool _allowNextStart = false;
+  Future<void> _notificationQueue = Future<void>.value();
   final EventSoundService _sounds = EventSoundService();
 
   static const String targetDeviceName = 'ASL';
@@ -79,6 +84,36 @@ class BLEService {
   static const String txUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
   static const String backgroundReconnectPreferenceKey =
       'asl_background_reconnect_enabled';
+  static const String allowNextStartPreferenceKey = 'asl_allow_next_start';
+
+  Future<bool> isAllowNextStartEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return prefs.getBool(allowNextStartPreferenceKey) ?? false;
+  }
+
+  Future<void> setAllowNextStartEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(allowNextStartPreferenceKey, enabled);
+    _allowNextStart = enabled;
+    if (!enabled) {
+      _stopAutoScan();
+      await _setReconnectRequested(false);
+      if (_state.isConnected) await disconnect();
+      await stopForegroundService();
+      _updateStatus('Automatic connection and ignition authorization off');
+      return;
+    }
+    try {
+      await startForegroundService();
+    } catch (_) {
+      _allowNextStart = false;
+      await prefs.setBool(allowNextStartPreferenceKey, false);
+      rethrow;
+    }
+    if (_lastKnownMac.isNotEmpty) _startAutoScan();
+    _updateStatus('Automatic connection and ignition authorization on');
+  }
 
   Future<bool> isBackgroundReconnectEnabled() async {
     if (!Platform.isAndroid) return false;
@@ -97,6 +132,8 @@ class BLEService {
       await stopForegroundService();
       return;
     }
+    // Save the preference now; the worker starts when automatic connection is allowed.
+    if (!await isAllowNextStartEnabled()) return;
     try {
       await startForegroundService();
       if (!await FlutterForegroundTask.isRunningService) {
@@ -127,6 +164,10 @@ class BLEService {
 
   void _log(String msg) {
     _logger.log(msg);
+    if (msg.startsWith('ERROR:')) {
+      _lastConnectionError = msg.substring('ERROR:'.length).trim();
+      _stateController.add(_state);
+    }
   }
 
   Future<void> _setReconnectRequested(bool requested) async {
@@ -158,6 +199,7 @@ class BLEService {
   // === Initialize memory cache from persistent storage ===
   Future<void> initializeFromStorage({bool backgroundWorker = false}) async {
     _isBackgroundWorker = backgroundWorker;
+    _allowNextStart = await isAllowNextStartEnabled();
     _backgroundHandoff = false;
     // The foreground UI owns BLE while visible. The service isolate takes
     // ownership only after the UI has handed its connection off.
@@ -183,7 +225,8 @@ class BLEService {
         _deviceId = deviceId;
         _log('> Device ID restored: $deviceId');
       }
-      if (!backgroundWorker || (secret != null && secret.isNotEmpty)) {
+      if (_allowNextStart &&
+          (!backgroundWorker || (secret != null && secret.isNotEmpty))) {
         _startAutoScan();
       }
     }
@@ -236,6 +279,9 @@ class BLEService {
   }
 
   Future<void> connect(BleDevice bleDevice) async {
+    if (_connectionInProgress) return;
+    _connectionInProgress = true;
+    _lastConnectionError = null;
     _protocolMismatch = false;
     _clearSecureSession();
     _updateStatus('Connecting...');
@@ -288,8 +334,15 @@ class BLEService {
 
       await _notifyChar!.setNotifyValue(true);
       _notifySub?.cancel();
-      _notifySub = _notifyChar!.lastValueStream.listen((value) async {
-        await _handleNotification(value);
+      _notificationQueue = Future<void>.value();
+      // Only consume live notifications. lastValueStream can replay a secure
+      // envelope from the previous session before AUTH_OK has been verified.
+      _notifySub = _notifyChar!.onValueReceived.listen((value) {
+        _notificationQueue = _notificationQueue.then((_) async {
+          await _handleNotification(value);
+        }).catchError((Object error, StackTrace stack) {
+          _log('ERROR: Notification handler failed: $error');
+        });
       });
 
       _state.isConnected = true;
@@ -330,15 +383,20 @@ class BLEService {
       _state.isConnected = false;
       _updateStatus('Connection failed: $e');
       _log('ERROR: Connection failed: $e');
-      if (!_backgroundHandoff) {
+      if (!_backgroundHandoff && _allowNextStart) {
         _startAutoScan(); // Restart auto-scan on connection failure
       }
+    } finally {
+      _connectionInProgress = false;
     }
   }
 
   // === FOREGROUND SERVICE ===
   Future<void> startForegroundService() async {
-    if (!await isBackgroundReconnectEnabled()) return;
+    if (!await isBackgroundReconnectEnabled() ||
+        !await isAllowNextStartEnabled()) {
+      return;
+    }
     final mac = await _storage.getPairedMac();
     if (mac == null ||
         mac.isEmpty ||
@@ -398,7 +456,8 @@ class BLEService {
     } catch (_) {
       // Bluetooth may have been switched off while ASL was being backgrounded.
     }
-    if (!await isBackgroundReconnectEnabled()) {
+    if (!await isBackgroundReconnectEnabled() ||
+        !await isAllowNextStartEnabled()) {
       await _device?.disconnect();
       _cleanup();
       await _setReconnectRequested(false);
@@ -428,6 +487,7 @@ class BLEService {
 
   // === AUTO-RECONNECT ===
   void _startAutoScan() {
+    if (!_allowNextStart) return;
     if (_isAutoScanning) return;
     if (_lastKnownMac.isEmpty) return;
 
@@ -666,6 +726,9 @@ class BLEService {
       _lastKnownSecret = _pendingPairSecret;
       _pendingPairSecret = null;
       _expectedPairReceipt = null;
+      // A new pairing starts with automatic connection enabled. Existing
+      // explicit off choices remain stored across app upgrades and restarts.
+      await setAllowNextStartEnabled(true);
       _updateStatus('Paired. Authenticating...');
       await _sendPlain('HELLO');
     } else if (msg == 'PAIR_LOCKED' || msg == 'PAIR_REQUIRED') {
@@ -679,11 +742,11 @@ class BLEService {
     } else if (msg.startsWith('HELLO|')) {
       _verificationTimeout?.cancel();
       final parts = msg.split('|');
-      if (parts.length != 4 || parts[1] != '3') {
+      if (parts.length != 4 || parts[1] != '4') {
         _protocolMismatch = true;
         _isAuthenticating = false;
         _updateStatus(
-          'Firmware update required: protocol v3 is not available.',
+          'Firmware update required: start-control protocol v4 is not available.',
         );
         _log('ERROR: Invalid HELLO response');
         await disconnect();
@@ -787,10 +850,23 @@ class BLEService {
         await _storage.saveDeviceSecret(_currentMac, pendingSecret);
         await _storage.clearPendingSecret(_currentMac);
       }
-      _updateStatus('Authenticated');
+      _updateStatus(await isAllowNextStartEnabled()
+          ? 'Authenticated; automatic connection on'
+          : 'Authenticated; ignition authorization off');
       _log('< Authenticated');
       if (!_justPaired) _sounds.play(ASLSoundEvent.connect);
       _justPaired = false;
+    } else if (msg.startsWith('START_REQUEST:')) {
+      final nonce = msg.substring('START_REQUEST:'.length);
+      if (securePayload &&
+          RegExp(r'^[0-9a-f]{32}$').hasMatch(nonce) &&
+          await isAllowNextStartEnabled()) {
+        await sendCommand('authorize_start:$nonce');
+      }
+    } else if (msg == 'START_AUTHORIZED') {
+      _updateStatus('Ignition authorized for this cycle');
+    } else if (msg == 'START_REJECTED') {
+      _updateStatus('Start authorization rejected');
     } else if (msg == 'AUTH_FAIL' || msg == 'AUTH_LOCKED') {
       _isAuthenticating = false;
       _authenticationTimeout?.cancel();
@@ -809,7 +885,7 @@ class BLEService {
       _clearSecureSession();
       _state.isAuthenticated = false;
       _updateStatus(
-        'Firmware update required: protocol v3 is not available.',
+        'Firmware update required: start-control protocol v4 is not available.',
       );
       _log('ERROR: Older firmware rejected protocol-v3 HELLO');
       await disconnect();
@@ -860,6 +936,7 @@ class BLEService {
     if (!validMac || !validPublicKey || !validId) {
       throw const FormatException('Invalid ASL public-key QR format.');
     }
+    await setAllowNextStartEnabled(false);
     await setBackgroundReconnectEnabled(false);
     await _storage.clearDeviceSecret(mac);
     await _storage.savePairingIdentity(mac, deviceId, publicKey.toLowerCase());
@@ -884,6 +961,7 @@ class BLEService {
     _isUnpairing = true;
     try {
       // Stop foreground service first
+      await setAllowNextStartEnabled(false);
       await setBackgroundReconnectEnabled(false);
       // Disconnect so ESP32 restarts advertising
       if (_state.isConnected) {
@@ -986,7 +1064,7 @@ class BLEService {
     // Preserve deviceId for the next protocol-v3 authentication.
     _state = DeviceState(
       statusMessage: _protocolMismatch
-          ? 'Firmware update required: protocol v3 is not available.'
+          ? 'Firmware update required: start-control protocol v4 is not available.'
           : 'Disconnected',
     );
     _currentMac = '';
@@ -994,7 +1072,8 @@ class BLEService {
     _stateController.add(_state);
 
     // Start reconnect immediately if we have a known device.
-    if (_lastKnownMac.isNotEmpty && !_protocolMismatch && !_backgroundHandoff) {
+    if (_allowNextStart && _lastKnownMac.isNotEmpty &&
+        !_protocolMismatch && !_backgroundHandoff) {
       _log('> Reconnect scan starting now...');
       _startAutoScan();
     }

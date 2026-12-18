@@ -48,7 +48,9 @@ class ASLForegroundTaskHandler extends TaskHandler {
       await prefs.reload(); // Main and service isolates have separate caches.
       final enabled = prefs.getBool(BLEService.backgroundReconnectPreferenceKey) ??
           false;
-      if (!enabled) {
+      final allowNextStart =
+          prefs.getBool(BLEService.allowNextStartPreferenceKey) ?? false;
+      if (!enabled || !allowNextStart) {
         _active = false;
         await _ble.stopBackgroundWorker();
         await FlutterForegroundTask.stopService();

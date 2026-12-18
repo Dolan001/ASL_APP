@@ -5,6 +5,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:workmanager/workmanager.dart';
 import 'screens/control_panel_screen.dart';
+import 'screens/app_lock_gate.dart';
 import 'services/background_service.dart';
 import 'theme/asl_colors.dart';
 
@@ -41,6 +42,8 @@ class SSLApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
+      builder: (context, child) =>
+          AppLockGate(child: child ?? const SizedBox.shrink()),
       home: const PermissionGate(),
     );
   }

@@ -1,6 +1,6 @@
 # ASL Controller — Flutter App Documentation
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 ## Purpose and integration status
 
@@ -12,7 +12,8 @@ authentication, reconnect, app restart, and board reboot/reconnect. Physical
 vehicle and adversarial-radio tests remain open.
 
 Firmware: [ASL](../ASL/PROJECT_DOCUMENTATION.md). Exact BLE frames:
-[PROTOCOL_V3.md](../ASL/PROTOCOL_V3.md) and
+[PROTOCOL_V4.md](../ASL/PROTOCOL_V4.md),
+[PROTOCOL_V3.md](../ASL/PROTOCOL_V3.md), and
 [PAIRING_V1.md](../ASL/PAIRING_V1.md).
 
 ## What the app implements
@@ -24,9 +25,11 @@ Firmware: [ASL](../ASL/PROJECT_DOCUMENTATION.md). Exact BLE frames:
 | BLE discovery | Filters on both advertised name `ASL` and exact service UUID, then discovers the exact RX/TX characteristics and subscribes to notifications. |
 | First pairing | If a public-key QR is saved but no secret exists, sends `PAIR_HELLO`; after a matching `PAIR_READY`, creates and encrypts a new phone secret, verifies `PAIR_OK`, saves the secret, and starts v3 authentication. |
 | Normal session | Uses mutual HMAC-SHA256 proof, a fresh session key, and AES-256-GCM for commands and responses with directional sequence checks. |
-| Reconnect | While the UI is open, scans and reconnects as before. Background reconnect is **off by default**. If enabled in Settings, an Android `connectedDevice` foreground service scans, connects, and authenticates while the UI is closed. |
+| Reconnect | **Allow automatic connection** turns on after a new pairing. When on, the visible app scans and reconnects. Existing saved off choices remain off. Background reconnect is separately off by default; if both are on, an Android `connectedDevice` service scans, authenticates, and can answer the ESP32's fresh ignition request while the UI is closed. |
+| Start control | Authentication alone does not enable ignition. While GPIO 27 is HIGH, the v4 ESP32 sends an encrypted `START_REQUEST` nonce. The app sends encrypted `authorize_start:<nonce>` only when **Allow automatic connection** is on. The ESP32 latches authorization only for that ignition cycle. |
+| App lock | A separate Settings switch enables biometric or phone PIN verification when opening or returning to the app. It defaults off. It guards the UI; opted-in background work can still authorize ignition while **Allow automatic connection** is on. |
 | Local storage | Keeps pairing and pending secrets in Flutter secure storage. SharedPreferences holds non-secret identity/state metadata and supports one-time migration of older plaintext secrets. |
-| Controls | Shows connection and authentication state, manual search and connection, and a diagnostic terminal. While connected but unauthenticated, only Authenticate is shown; after authentication, only Reboot and Alarm ON/OFF are shown. Settings offers QR rescan and unpair. |
+| Controls | Shows connection and authentication state, manual search and connection, and a diagnostic terminal. While connected but unauthenticated, only Authenticate is shown; after authentication, only Reboot and Alarm ON/OFF are shown. Settings offers QR rescan, unpair, **Allow automatic connection**, and app lock. The background notification contains status only. |
 | Event sounds | Four different bundled tones mark verified pairing, phone-side unpairing, successful authentication/connection, and loss of an authenticated BLE link. They play in the visible app and in the opted-in Android background service using media volume. UI/background handoff is silent; sounds are rate-limited and do not affect BLE if playback fails. |
 | Branding | The ASL lock monogram uses navy `#0B1F3A` and teal `#14DCC5`. Android adaptive/legacy and iOS launcher icons are generated from `branding/asl-launcher-icon.png`; the transparent mark is `branding/asl-lock-navy-teal.png`. The app theme uses navy for primary controls and teal for accents, while green/red retain their connection and alarm meanings. |
 
@@ -121,20 +124,29 @@ secure storage and removes the preference entry. New pairings write no
 plaintext secret backup.
 
 The app cancels the old `aslAutoConnect` WorkManager task at startup.
-**Background reconnect is initially disabled**, including for existing
-installations upgraded to this version. Settings has a switch that asks for
-confirmation and notification permission before enabling it. The confirmation
-explains battery use and that background authentication can authorize an
-ignition cycle. Turning the switch off stops the service and clears the
-background reconnect request. Scanning a new QR or unpairing also turns it off
-so a new device needs a fresh opt-in.
+**Allow automatic connection** turns on when a new pairing succeeds. Existing
+saved choices are preserved; an older pairing without this setting stays off
+until the user enables it. **App lock** is off by default. Turning automatic
+connection off stops scanning, disconnects BLE, and stops the background
+service. An active
+ignition cycle remains latched until ignition goes LOW. Scanning a new QR or
+unpairing turns automatic connection off. An authenticated manual connection
+cannot enable ignition without the fresh start command.
+
+**Background reconnect is initially disabled**. Its Settings switch asks for
+confirmation and notification permission. It runs only when **Allow automatic
+connection** is also on. The ongoing notification shows status but has no switch.
+App lock uses the platform biometric or device PIN prompt on opening or
+returning to ASL. Enabling or disabling it also requires authentication.
 
 When enabled, the Android foreground service shows an ongoing, low-priority
 notification. While the UI is visible, the UI isolate owns BLE and the service
 waits. When ASL is sent to the background, the UI releases its connection and
 the service scans with the ASL service UUID filter, connects, and runs the same
-protocol-v3 authentication. It updates the notification to **Authenticated in
-background** after the server proof passes. Opening ASL stops the service
+protocol-v4 authentication. The app lock gate remains mounted during this
+handoff, including when it hides the app pages. The worker updates the
+notification to **Authenticated in
+background** after the server proof passes. Opening and unlocking ASL stops the service
 connection and restores the UI connection. The service never launches the UI
 automatically. If the switch is off, closing ASL disconnects and stops scans.
 
@@ -146,17 +158,26 @@ background** after ASL was sent to Home. The sound-enabled build was also
 observed authenticating in both the visible app and background service, with
 Android reporting completion of its short audio playback. The louder media-volume
 sound build also completed a connection tone after background authentication.
+On the Pixel 7 bench with protocol v4, manual authentication with **Allow
+automatic connection** off left the ignition relay off. Turning it on authorized the next
+ignition cycle, and turning it off again blocked a later cycle. With app lock
+on, the phone prompt unlocked ASL once without looping. With both reconnect
+switches on and ASL closed, the Android service and notification remained
+active and the relay energized after background authentication. Returning GPIO
+27 LOW and turning **Allow automatic connection** off stopped the service. The phone's
+pairing remained saved throughout these checks.
 Switch-off, swipe-away, screen-off, Bluetooth loss, and OS service-stop recovery
 need separate acceptance checks. A user-initiated Android **Force stop**,
 revoked Bluetooth permission, disabled Bluetooth, or an OS decision to stop the service prevents continued reconnect
 until ASL is opened again. The service is Android-specific; iOS background
 behavior is not implemented or tested.
 
-Background authentication has the same vehicle effect as foreground
-authentication: if ignition is already high and the paired phone is in BLE
-range, the ESP32 can authorize that ignition cycle. The firmware keeps an
-already-authorized ignition relay latched for the current ignition-on cycle
-after BLE loss; a new cycle requires authentication again. **Reboot** restarts
+Background authentication follows the same start rule as foreground
+authentication: if ignition is high and the paired phone is in BLE range,
+the app can authorize that cycle only while **Allow automatic connection** is on. The
+firmware keeps an already-authorized ignition relay latched for the current
+ignition-on cycle after BLE loss; a new cycle requires a fresh request and
+authorization. **Reboot** restarts
 the ESP32 but retains its NVS pairing secret; **Unpair All Devices** removes
 the phone's secret but does not reset the board. Only the physical GPIO
 recovery step clears the board's copy for re-enrollment.

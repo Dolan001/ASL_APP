@@ -29,6 +29,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
   StreamSubscription? _devicesSub;
 
   bool _isPaired = false;
+  bool _pairingStatusLoaded = false;
   String? _pairedMac;
 
   @override
@@ -46,16 +47,14 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
   }
 
   Future<void> _restoreForegroundConnection() async {
-    await _ble.initializeFromStorage();
     await _checkPairedStatus();
+    await _ble.initializeFromStorage();
     if (mounted) await _ble.startForegroundService();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      unawaited(_ble.handoffToBackground());
-    } else if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed) {
       unawaited(_restoreForegroundConnection());
     }
   }
@@ -66,6 +65,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
     if (mounted) {
       setState(() {
         _isPaired = paired;
+        _pairingStatusLoaded = true;
         _pairedMac = mac;
       });
     }
@@ -110,9 +110,11 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
         children: [
           _buildStatusBar(),
           Expanded(
-            child: _state.isConnected
-                ? _buildControlsAndTerminal()
-                : _buildScanSection(),
+            child: !_pairingStatusLoaded
+                ? const Center(child: CircularProgressIndicator())
+                : _state.isConnected
+                    ? _buildControlsAndTerminal()
+                    : _buildScanSection(),
           ),
         ],
       ),
@@ -286,9 +288,32 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
                       ],
                     ),
                   ),
+                if (_state.statusMessage.isNotEmpty &&
+                    _state.statusMessage != 'Disconnected' &&
+                    !_state.statusMessage.contains('Scanning for ASL') &&
+                    !_state.statusMessage.contains('auto-reconnect') &&
+                    !_state.statusMessage.contains('Firmware update required'))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      _state.statusMessage,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                if (_ble.lastConnectionError != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      _ble.lastConnectionError!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.red.shade700),
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 ElevatedButton.icon(
-                  onPressed: () => _ble.startScan(),
+                  onPressed: _state.statusMessage == 'Connecting...'
+                      ? null
+                      : () => _ble.startScan(),
                   icon: const Icon(Icons.search),
                   label: const Text('SEARCH MANUALLY'),
                 ),
@@ -312,7 +337,9 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
                 title: Text(d.name),
                 subtitle: Text('RSSI: ${d.rssi} dBm'),
                 trailing: ElevatedButton(
-                  onPressed: () async {
+                  onPressed: _state.statusMessage == 'Connecting...'
+                      ? null
+                      : () async {
                     await _ble.stopScan();
                     await _ble.connect(d);
                   },

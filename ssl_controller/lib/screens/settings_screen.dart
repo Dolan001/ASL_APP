@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/dual_storage_service.dart';
 import '../services/ble_service.dart';
+import '../services/app_lock_service.dart';
 import '../theme/asl_colors.dart';
 import 'qr_scanner_screen.dart';
 
@@ -17,6 +18,13 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   final DualStorageService _storage = DualStorageService();
   final BLEService _ble = BLEService();
+  final AppLockService _appLock = AppLockService();
+  bool _allowNextStart = false;
+  bool _allowLoaded = false;
+  bool _allowBusy = false;
+  bool _appLockEnabled = false;
+  bool _appLockLoaded = false;
+  bool _appLockBusy = false;
   bool _backgroundReconnectEnabled = false;
   bool _backgroundPreferenceLoaded = false;
   bool _backgroundPreferenceBusy = false;
@@ -25,6 +33,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     _loadBackgroundPreference();
+    _loadSafetyPreferences();
+  }
+
+  Future<void> _loadSafetyPreferences() async {
+    final allow = await _ble.isAllowNextStartEnabled();
+    final lock = await _appLock.isEnabled();
+    if (!mounted) return;
+    setState(() {
+      _allowNextStart = allow;
+      _allowLoaded = true;
+      _appLockEnabled = lock;
+      _appLockLoaded = true;
+    });
+  }
+
+  Future<void> _changeAllowNextStart(bool enabled) async {
+    setState(() => _allowBusy = true);
+    try {
+      await _ble.setAllowNextStartEnabled(enabled);
+      if (!mounted) return;
+      setState(() => _allowNextStart = enabled);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(enabled
+            ? 'Automatic connection and ignition authorization enabled.'
+            : 'Automatic connection and ignition authorization disabled. '
+                'An active ignition cycle stays on.'),
+      ));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not change automatic connection: $error'),
+      ));
+    } finally {
+      if (mounted) setState(() => _allowBusy = false);
+    }
+  }
+
+  Future<void> _changeAppLock(bool enabled) async {
+    setState(() => _appLockBusy = true);
+    try {
+      if (!await _appLock.isAvailable()) {
+        throw StateError('Set a phone screen lock before enabling app lock.');
+      }
+      if (!await _appLock.authenticate()) return;
+      await _appLock.setEnabled(enabled);
+      if (mounted) setState(() => _appLockEnabled = enabled);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not change app lock: $error'),
+      ));
+    } finally {
+      if (mounted) setState(() => _appLockBusy = false);
+    }
   }
 
   Future<void> _loadBackgroundPreference() async {
@@ -44,10 +106,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           title: const Text('Enable background reconnect?'),
           content: const Text(
             'ASL will keep an Android service and notification running. '
-            'When the app is closed, it will reconnect and authenticate '
-            'automatically. This uses more battery. If ignition is on and '
-            'your phone is in range, authentication can authorize that '
-            'ignition cycle.',
+            'When the app is closed, it can reconnect automatically while '
+            'Allow automatic connection is on. This uses more battery. If ignition is '
+            'on and the phone is in range, ASL can authorize that cycle.',
           ),
           actions: [
             TextButton(
@@ -133,13 +194,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: const Text('Scan New QR Code'),
               ),
 
+              const SizedBox(height: 24),
+              SwitchListTile(
+                title: const Text('Allow automatic connection'),
+                subtitle: Text(isPaired
+                    ? 'On: ASL reconnects and can authorize ignition. '
+                        'Off: no automatic connection or ignition authorization, '
+                        'even after a manual connection. '
+                        'An active ignition cycle stays on.'
+                    : 'Pair an ASL device first.'),
+                value: _allowNextStart,
+                onChanged: isPaired && _allowLoaded && !_allowBusy
+                    ? _changeAllowNextStart
+                    : null,
+              ),
               if (Platform.isAndroid) ...[
-                const SizedBox(height: 24),
+                const SizedBox(height: 8),
                 SwitchListTile(
                   title: const Text('Background reconnect'),
                   subtitle: Text(isPaired
-                      ? 'Reconnect and authenticate while ASL is closed. '
-                          'Shows an ongoing notification.'
+                      ? 'Reconnect while ASL is closed only when Allow automatic '
+                          'connection is on. Shows an ongoing status notification.'
                       : 'Pair an ASL device first.'),
                   value: _backgroundReconnectEnabled,
                   onChanged: isPaired &&
@@ -149,6 +224,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       : null,
                 ),
               ],
+              const SizedBox(height: 8),
+              SwitchListTile(
+                title: const Text('Lock app with biometric or phone PIN'),
+                subtitle: const Text(
+                    'Require phone authentication when opening ASL. '
+                    'This lock does not stop ignition authorization while '
+                    'automatic connection and background reconnect are on.'),
+                value: _appLockEnabled,
+                onChanged: _appLockLoaded && !_appLockBusy
+                    ? _changeAppLock
+                    : null,
+              ),
 
               const SizedBox(height: 24),
               const Divider(),
