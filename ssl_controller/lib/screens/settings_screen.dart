@@ -20,6 +20,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final DualStorageService _storage = DualStorageService();
   final BLEService _ble = BLEService();
   final AppLockService _appLock = AppLockService();
+  late final Future<String?> _savedDeviceMac;
   bool _allowNextStart = false;
   bool _allowLoaded = false;
   bool _allowBusy = false;
@@ -38,6 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _savedDeviceMac = _storage.getPairedMac();
     _loadBackgroundPreference();
     _loadSafetyPreferences();
     _authenticated = _ble.currentState.isAuthenticated;
@@ -241,36 +243,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
-      body: FutureBuilder<List<String>>(
-        future: _storage.getAllStoredMacs(),
+      body: FutureBuilder<String?>(
+        future: _savedDeviceMac,
         builder: (context, snapshot) {
-          if (!snapshot.hasData) {
+          if (snapshot.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
 
-          final macs = snapshot.data!;
-          final isPaired = macs.isNotEmpty;
+          final mac = snapshot.data;
+          final isPaired = mac != null && mac.isNotEmpty;
 
           return ListView(
             padding: const EdgeInsets.all(16.0),
             children: [
               const Text(
-                'Paired Devices',
+                'Current Device',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 8),
               if (!isPaired)
-                const Text('No paired devices. Scan QR code to pair.',
+                const Text('No saved device. Scan a QR code to pair.',
                     style: TextStyle(color: Colors.grey))
               else
-                ...macs.map((mac) => Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.bluetooth_connected,
-                            color: ASLColors.tealDark),
-                        title: const Text('ASL Device'),
-                        subtitle: Text('MAC: $mac'),
-                      ),
-                    )),
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.bluetooth_connected,
+                        color: ASLColors.tealDark),
+                    title: const Text('ASL Device'),
+                    subtitle: Text('MAC: $mac'),
+                  ),
+                ),
 
               const SizedBox(height: 32),
 
@@ -354,14 +356,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Unpairing removes this phone’s secret. To pair again, scan the public-key QR and use the physical pairing reset on the device.',
+                'Clearing pairings removes every saved ASL secret from this phone. Each device keeps its copy until its physical pairing reset.',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
               const SizedBox(height: 12),
               ElevatedButton.icon(
-                onPressed: isPaired ? () => _showUnpairDialog() : null,
+                onPressed: _showUnpairDialog,
                 icon: const Icon(Icons.delete_forever, color: Colors.white),
-                label: const Text('Unpair All Devices'),
+                label: const Text('Clear Saved Pairings'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.red,
                   foregroundColor: Colors.white,
@@ -397,11 +399,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     showDialog(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Unpair All Devices?'),
+        title: const Text('Clear Saved Pairings?'),
         content: const Text(
-          'This removes the secret from this phone. The device keeps its copy '
-          'until you use its physical pairing reset with ignition off. Then '
-          'scan the public-key QR and pair again.\n\n'
+          'This removes this phone’s secrets for the current device and any '
+          'previously saved ASL devices. Each device keeps its copy until you '
+          'use its physical pairing reset with ignition off. Then scan its '
+          'public-key QR to pair again.\n\n'
           'Are you sure?',
         ),
         actions: [
@@ -416,7 +419,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Navigator.pop(dialogContext); // Close dialog
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                  content: Text('All devices unpaired successfully'),
+                  content: Text('Saved pairings cleared'),
                   backgroundColor: Colors.red,
                 ),
               );
@@ -424,7 +427,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Navigator.pop(context);
             },
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Unpair', style: TextStyle(color: Colors.white)),
+            child: const Text('Clear', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),

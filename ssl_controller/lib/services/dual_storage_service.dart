@@ -22,6 +22,18 @@ class DualStorageService {
   String _backupIdKey(String mac) => 'asl_backupid_${_normalizeMac(mac)}';
   String _publicKeyKey(String mac) => 'asl_public_${_normalizeMac(mac)}';
   String _pendingKey(String mac) => 'asl_pending_${_normalizeMac(mac)}';
+  String _bleIdKey(String mac) => 'asl_ble_id_${_normalizeMac(mac)}';
+
+  Future<void> saveBleRemoteId(String mac, String remoteId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_bleIdKey(mac), remoteId);
+  }
+
+  Future<String?> getBleRemoteId(String mac) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return prefs.getString(_bleIdKey(mac));
+  }
 
   Future<void> savePendingSecret(String mac, String secret) =>
       _secure.write(key: _pendingKey(mac), value: secret);
@@ -121,12 +133,16 @@ class DualStorageService {
   Future<void> unpairAll() async {
     final prefs = await SharedPreferences.getInstance();
 
-    // Get MAC to clear secure storage too
-    String? mac = prefs.getString('asl_paired_mac');
-    if (mac != null && mac.isNotEmpty) {
-      await _secure.delete(key: _deviceKey(mac));
-      await _secure.delete(key: _deviceIdKey(mac));
-      await clearPendingSecret(mac);
+    // Earlier versions could retain secrets for older scanned devices even
+    // though only one MAC is active. Remove every ASL credential on unpair.
+    final secureKeys = (await _secure.readAll()).keys;
+    for (final key in secureKeys) {
+      if (key.startsWith('asl_device_') ||
+          key.startsWith('asl_deviceid_') ||
+          key.startsWith('asl_pending_') ||
+          key == 'asl_token') {
+        await _secure.delete(key: key);
+      }
     }
 
     // Clear all SharedPreferences
@@ -139,7 +155,8 @@ class DualStorageService {
     for (final key in allKeys) {
       if (key.startsWith('asl_backup_') ||
           key.startsWith('asl_backupid_') ||
-          key.startsWith('asl_public_')) {
+          key.startsWith('asl_public_') ||
+          key.startsWith('asl_ble_id_')) {
         await prefs.remove(key);
       }
     }

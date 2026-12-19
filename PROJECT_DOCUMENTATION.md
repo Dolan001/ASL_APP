@@ -25,7 +25,7 @@ Firmware: [ASL](../ASL/PROJECT_DOCUMENTATION.md). Exact BLE frames:
 | BLE discovery | Uses live scan results and filters on both advertised name `ASL` and exact service UUID, then discovers the exact RX/TX characteristics and subscribes to notifications. A manual search owns the scanner for its five-second timeout; periodic automatic reconnect pauses during that search and then resumes. Prior scan results cannot trigger a connection to a sleeping ESP32. |
 | First pairing | If a public-key QR is saved but no secret exists, sends `PAIR_HELLO`; after a matching `PAIR_READY`, creates and encrypts a new phone secret, verifies `PAIR_OK`, saves the secret, and starts v3 authentication. |
 | Normal session | Uses mutual HMAC-SHA256 proof, a fresh session key, and AES-256-GCM for commands and responses with directional sequence checks. |
-| Reconnect | **Allow automatic connection** turns on after a new pairing. When on, the visible app scans and reconnects. Existing saved off choices remain off. Background reconnect is separately off by default; if both are on, an Android `connectedDevice` service scans, authenticates, and can answer the ESP32's fresh ignition request while the UI is closed. |
+| Reconnect | **Allow automatic connection** turns on after a new pairing. When on, the visible app scans and reconnects. Existing saved off choices remain off. Background reconnect is separately off by default; if both are on, an Android `connectedDevice` service reconnects and authenticates while the UI is closed. The UI and service take turns owning the BLE connection; details are in Storage and lifecycle below. |
 | Connection timeout | Android error 147 means a BLE connection timed out, including when an ESP32 stops advertising during a power saving transition. Automatic reconnect logs the first two failures and retries; after three consecutive failures the UI shows the underlying error. Manual connection failures remain visible immediately. |
 | Reboot recovery | After an authenticated Reboot command, the visible app waits three seconds for the device to restart before scanning again. During this expected transition it says the device is rebooting and reconnecting; ordinary first and second automatic retries use a neutral reconnecting message. Repeated failures still show the underlying error. |
 | Bluetooth transitions | The app observes the phone's Bluetooth adapter state, pauses scans while it is off or starting, clears old device rows, and resumes automatic discovery when it is ready. Search and Connect stay disabled while Bluetooth is unavailable. Scan rows expire when a fresh scan no longer sees ASL. |
@@ -33,8 +33,8 @@ Firmware: [ASL](../ASL/PROJECT_DOCUMENTATION.md). Exact BLE frames:
 | Power saving sleep | Settings reads the ESP32's persisted sleep setting after authentication and changes it with an encrypted command and confirmed encrypted reply. The switch is unavailable while disconnected or before the value is verified. It defaults off. When on, the ESP32 disconnects and sleeps after ignition is off for five seconds; Bluetooth cannot wake it. Ignition, vibration, or the physical recovery wire is needed before reconnecting or turning the setting off. |
 | Start control | Authentication alone does not enable ignition. While GPIO 27 is HIGH, the v4 ESP32 sends an encrypted `START_REQUEST` nonce. The app sends encrypted `authorize_start:<nonce>` only when **Allow automatic connection** is on. The ESP32 latches authorization only for that ignition cycle. |
 | App lock | A separate Settings switch enables biometric or phone PIN verification when opening or returning to the app. It defaults off. It guards the UI; opted-in background work can still authorize ignition while **Allow automatic connection** is on. |
-| Local storage | Keeps pairing and pending secrets in Flutter secure storage. SharedPreferences holds non-secret identity/state metadata and supports one-time migration of older plaintext secrets. |
-| Controls | Shows connection and authentication state, manual search and connection, and a diagnostic terminal. While connected but unauthenticated, only Authenticate is shown; after authentication, only Reboot and Alarm ON/OFF are shown. The confirmation uses device-level wording and keeps pairing. Settings offers QR rescan, unpair, **Allow automatic connection**, power saving sleep, and app lock. The background notification contains status only. |
+| Local storage | Keeps pairing and pending secrets in Flutter secure storage. SharedPreferences holds non-secret identity, BLE address, and lifecycle metadata and supports one-time migration of older plaintext secrets. Only one device is active at a time, although older credentials may remain saved until **Clear Saved Pairings** is used. |
+| Controls | Shows connection and authentication state, manual search and connection, and a diagnostic terminal. While connected but unauthenticated, only Authenticate is shown; after authentication, only Reboot and Alarm ON/OFF are shown. The confirmation uses device-level wording and keeps pairing. Settings offers QR rescan, **Current Device**, **Clear Saved Pairings**, **Allow automatic connection**, background reconnect, power saving sleep, and app lock. The background notification contains status only. |
 | Event sounds | Four different bundled tones mark verified pairing, phone-side unpairing, successful authentication/connection, and loss of an authenticated BLE link. They play in the visible app and in the opted-in Android background service using media volume. UI/background handoff is silent; sounds are rate-limited and do not affect BLE if playback fails. |
 | Branding | The ASL lock monogram uses navy `#0B1F3A` and teal `#14DCC5`. Android adaptive/legacy and iOS launcher icons are generated from `branding/asl-launcher-icon.png`; the transparent mark is `branding/asl-lock-navy-teal.png`. The app theme uses navy for primary controls and teal for accents, while green/red retain their connection and alarm meanings. |
 
@@ -73,8 +73,8 @@ or APK. The phone creates the shared pairing secret later.
    window is still open.
 
 The **Reboot** control sends an authenticated `factoryreset` command that
-restarts firmware without erasing the pairing. **Unpair All Devices** removes
-the phone's secret; the ESP32 keeps its own copy until the GPIO recovery step.
+restarts firmware without erasing the pairing. **Clear Saved Pairings** removes
+all saved ASL credentials from the phone; the ESP32 keeps its own copy until the GPIO recovery step.
 If the pairing receipt is lost after the board stores the new secret, the app
 retains a pending secure-storage copy and can try normal authentication on a
 subsequent connection.
@@ -123,7 +123,9 @@ Radio metadata, timing, and approximate packet lengths remain visible.
 
 `DualStorageService` uses Flutter secure storage for `asl_device_<mac>` and
 `asl_pending_<mac>` secrets. It uses SharedPreferences for paired state, MAC,
-public QR key, and a device-ID recovery copy. If an older app left a plaintext
+public QR key, a device-ID recovery copy, and the last authenticated Android
+BLE remote address for each device. The BLE address is a reconnect hint, not
+an authentication credential. If an older app left a plaintext
 secret in `asl_backup_<mac>` or `asl_paired_secret`, a read migrates it into
 secure storage and removes the preference entry. New pairings write no
 plaintext secret backup.
@@ -145,15 +147,58 @@ App lock uses the platform biometric or device PIN prompt on opening or
 returning to ASL. Enabling or disabling it also requires authentication.
 
 When enabled, the Android foreground service shows an ongoing, low-priority
-notification. While the UI is visible, the UI isolate owns BLE and the service
-waits. When ASL is sent to the background, the UI releases its connection and
-the service scans with the ASL service UUID filter, connects, and runs the same
-protocol-v4 authentication. The app lock gate remains mounted during this
-handoff, including when it hides the app pages. The worker updates the
-notification to **Authenticated in
-background** after the server proof passes. Opening and unlocking ASL stops the service
-connection and restores the UI connection. The service never launches the UI
-automatically. If the switch is off, closing ASL disconnects and stops scans.
+notification. The visible UI and the service run in separate Flutter engines
+and each has its own BLE client. They never use the same GATT connection at
+the same time. The app lock gate remains mounted while the UI is hidden.
+The service does not launch the UI automatically.
+
+### Foreground and background connection handoff
+
+1. On Home, the UI stops scanning, disconnects its BLE client, and requests
+   service reconnect. Foreground restore and background handoff run in order;
+   repeated resume callbacks cannot start overlapping restores.
+2. The service polls the request and settings every two seconds. If Android
+   reports the app is backgrounded but the UI request was missed, the service
+   creates that request itself. Both **Background reconnect** and **Allow
+   automatic connection** must be on. With either off, it stops BLE work.
+3. The notification briefly says **Preparing to reconnect**. A four-second
+   settling interval lets the device finish releasing the previous link.
+   This was added after Pixel logs showed that a new GATT connection could
+   begin before the ESP32 reported the old connection closed, causing a failed
+   first attempt and a longer retry.
+4. The worker then scans for advertised name `ASL` and the exact service UUID,
+   connects, and runs the same mutual authentication and encrypted protocol
+   as the UI. Automatic scan windows last three seconds and repeat every four
+   seconds while disconnected; the scanner attempts to connect as soon as a
+   live match appears. The notification changes to **Authenticated in
+   background** only after the device proof succeeds. It can then answer a
+   fresh encrypted ignition start request if automatic connection is allowed.
+5. On reopening, the UI asks the worker to disconnect, waits up to five
+   seconds for its released flag, then stops the service. The worker clears
+   its old GATT and authentication state before publishing that flag. If the
+   previous background session was authenticated, the UI first tries the
+   saved BLE address with a five-second connection timeout. If that attempt
+   fails, or no address is saved, it resumes service-filtered scanning.
+   Normal authentication runs again on the new UI connection.
+
+This is a **new connection** when the UI opens, not a transfer of the live
+background GATT session or its terminal history. A zero-reconnect handoff
+would require the service to remain the sole BLE owner and route status,
+terminal output, and commands to the visible UI. That design is still open.
+If background reconnect is off, closing ASL disconnects and stops scans.
+
+**Ready to reconnect when ASL is closed** means the service is running but
+idle while the app is visible. **Preparing to reconnect** is the intentional
+settling period. **Searching/Scanning for ASL** means the worker has no
+authenticated link yet; check Bluetooth, board power, advertising, and the
+device's power saving mode if that state persists. A sleeping ESP32 does not
+advertise and must wake by ignition, vibration, or the recovery wire.
+
+The phone has one active ASL device at a time. Scanning another device's QR
+selects it as the active device, while older credentials may remain in secure
+storage. Settings shows the current device and **Clear Saved Pairings** removes
+all ASL credentials held on the phone. The device's own pairing remains until
+the physical pairing reset.
 
 The updated APK was installed on the Pixel 7. Settings showed the switch off,
 tapping it opened the confirmation, declining left the service off, and sending
@@ -171,6 +216,16 @@ switches on and ASL closed, the Android service and notification remained
 active and the relay energized after background authentication. Returning GPIO
 27 LOW and turning **Allow automatic connection** off stopped the service. The phone's
 pairing remained saved throughout these checks.
+In the later handoff check with power saving OFF and GPIO 27 LOW, the first
+foreground restore authenticated and then dropped once because the worker had
+not finished closing its GATT link. The released-flag handshake removed that
+drop in the next bench test. A subsequent repeat exposed a missed UI Home
+request: the notification stayed **Ready to reconnect when ASL is closed**
+while Android reported the app on Home. The service-side foreground-state
+check made it reconnect. After the four-second settling interval was added,
+the user observed **Authenticated in background** in about 5–10 seconds with
+no repeated reconnect in that test. This is a bench observation, not a
+guaranteed reconnect time or a completed long-duration reliability test.
 Switch-off, swipe-away, screen-off, Bluetooth loss, and OS service-stop recovery
 need separate acceptance checks. A user-initiated Android **Force stop**,
 revoked Bluetooth permission, disabled Bluetooth, or an OS decision to stop the service prevents continued reconnect
@@ -183,8 +238,8 @@ the app can authorize that cycle only while **Allow automatic connection** is on
 firmware keeps an already-authorized ignition relay latched for the current
 ignition-on cycle after BLE loss; a new cycle requires a fresh request and
 authorization. **Reboot** restarts
-the ESP32 but retains its NVS pairing secret; **Unpair All Devices** removes
-the phone's secret but does not reset the board. Only the physical GPIO
+the ESP32 but retains its NVS pairing secret; **Clear Saved Pairings** removes
+all saved ASL credentials from the phone but does not reset the board. Only the physical GPIO
 recovery step clears the board's copy for re-enrollment.
 
 Main files:
@@ -192,12 +247,13 @@ Main files:
 | File | Responsibility |
 |---|---|
 | `ssl_controller/lib/main.dart` | Startup, Android permissions, legacy scheduled-task cancellation |
-| `ssl_controller/lib/services/ble_service.dart` | Scan, connect, pairing, authentication, secure commands, reconnect |
+| `ssl_controller/lib/services/ble_service.dart` | Scan, connect, pairing, authentication, secure commands, reconnect, serialized BLE handoff |
+| `ssl_controller/lib/services/foreground_task_service.dart` | Android background worker, notification status, reconnect recovery, connection release signal |
 | `ssl_controller/lib/services/crypto_service.dart` | P-256 ECDH, AES-GCM, HMAC, sequence-bound envelopes |
-| `ssl_controller/lib/services/dual_storage_service.dart` | Secure secret and pending-secret persistence, metadata, legacy migration |
+| `ssl_controller/lib/services/dual_storage_service.dart` | Secure secret and pending-secret persistence, active device, BLE address hint, all-credential clearing, legacy migration |
 | `ssl_controller/lib/screens/qr_scanner_screen.dart` | Camera capture and public-key QR feedback |
 | `ssl_controller/lib/screens/control_panel_screen.dart` | Connection state, search, controls, diagnostic terminal |
-| `ssl_controller/lib/screens/settings_screen.dart` | Re-scan and phone-side unpair |
+| `ssl_controller/lib/screens/settings_screen.dart` | Current device, QR rescan, clear saved pairings, reconnect and app-lock settings |
 
 ## Build, install, and verify
 

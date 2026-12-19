@@ -74,6 +74,10 @@ class BLEService {
   int _manualScanGeneration = 0;
   bool _manualScanActive = false;
   bool _backgroundHandoff = false;
+  Future<void> _lifecycleTail = Future<void>.value();
+  Future<void>? _foregroundRestoreFuture;
+  Future<void>? _foregroundServiceStartFuture;
+  bool _foregroundWanted = true;
   bool _isBackgroundWorker = false;
   bool _justPaired = false;
   bool _isUnpairing = false;
@@ -235,39 +239,94 @@ class BLEService {
   }
 
   // === Initialize memory cache from persistent storage ===
-  Future<void> initializeFromStorage({bool backgroundWorker = false}) async {
+  Future<void> initializeFromStorage({bool backgroundWorker = false}) {
+    if (backgroundWorker) {
+      return _initializeFromStorage(backgroundWorker: true);
+    }
+    _foregroundWanted = true;
+    return _foregroundRestoreFuture ??= _queueLifecycle(() async {
+      if (_state.isConnected && !_backgroundHandoff) return;
+      await _initializeFromStorage(backgroundWorker: false);
+    }).whenComplete(() => _foregroundRestoreFuture = null);
+  }
+
+  Future<void> _queueLifecycle(Future<void> Function() action) {
+    final next = _lifecycleTail.then((_) => action());
+    _lifecycleTail = next.catchError((Object error, StackTrace stack) {
+      _log('Lifecycle transition failed: $error');
+    });
+    return next;
+  }
+
+  Future<void> _initializeFromStorage({required bool backgroundWorker}) async {
     _isBackgroundWorker = backgroundWorker;
     _observeBluetoothAdapter();
     _allowNextStart = await isAllowNextStartEnabled();
-    _backgroundHandoff = false;
-    // The foreground UI owns BLE while visible. The service isolate takes
-    // ownership only after the UI has handed its connection off.
-    if (!backgroundWorker) {
-      await stopForegroundService();
-      await _setReconnectRequested(false);
-      _backgroundHandoff = false;
-    }
-    String? mac = await _storage.getPairedMac();
-    if (mac != null && mac.isNotEmpty) {
-      String? secret = await _storage.getDeviceSecret(mac);
-      secret ??= await _storage.getPendingSecret(mac);
-      String? deviceId = await _storage.getDeviceId(mac);
-      _pairPublicKey = await _storage.getPairingPublicKey(mac);
-      _lastKnownMac = mac;
-      if (secret != null && secret.isNotEmpty) {
+    _backgroundHandoff = !backgroundWorker;
+    String? mac;
+    String? secret;
+    String? fastRemoteId;
+    try {
+      // The service and visible app use separate Flutter engines. Release the
+      // service connection before the visible engine attempts a direct link.
+      var backgroundWasAuthenticated = false;
+      if (!backgroundWorker) {
+        if (await FlutterForegroundTask.isRunningService) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.reload();
+          backgroundWasAuthenticated =
+              prefs.getBool('asl_background_authenticated') ?? false;
+          // Ask the worker to close its GATT client before the UI opens one.
+          // stopService() can return before its onDestroy disconnect completes.
+          await _setReconnectRequested(false);
+          FlutterForegroundTask.sendDataToTask('foreground');
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (DateTime.now().isBefore(deadline)) {
+            await prefs.reload();
+            if (prefs.getBool('asl_background_released') ?? false) break;
+            await Future.delayed(const Duration(milliseconds: 100));
+          }
+        }
+        await stopForegroundService();
+        await _setReconnectRequested(false);
+      }
+      mac = await _storage.getPairedMac();
+      if (mac != null && mac.isNotEmpty) {
+        secret = await _storage.getDeviceSecret(mac);
+        secret ??= await _storage.getPendingSecret(mac);
+        final deviceId = await _storage.getDeviceId(mac);
+        _pairPublicKey = await _storage.getPairingPublicKey(mac);
         _lastKnownMac = mac;
-        _lastKnownSecret = secret;
-        _deviceSecret = secret;
-        _log('> Memory cache initialized from storage: $mac');
+        if (secret != null && secret.isNotEmpty) {
+          _lastKnownSecret = secret;
+          _deviceSecret = secret;
+          _log('> Memory cache initialized from storage: $mac');
+        }
+        if (deviceId != null && deviceId.isNotEmpty) {
+          _deviceId = deviceId;
+          _log('> Device ID restored: $deviceId');
+        }
+        if (!backgroundWorker && backgroundWasAuthenticated) {
+          fastRemoteId = await _storage.getBleRemoteId(mac);
+        }
       }
-      if (deviceId != null && deviceId.isNotEmpty) {
-        _deviceId = deviceId;
-        _log('> Device ID restored: $deviceId');
-      }
-      if (_allowNextStart &&
-          (!backgroundWorker || (secret != null && secret.isNotEmpty))) {
-        _startAutoScan();
-      }
+    } finally {
+      if (backgroundWorker || _foregroundWanted) _backgroundHandoff = false;
+    }
+    if (!backgroundWorker && !_foregroundWanted) return;
+    if (mac == null || mac.isEmpty || !_allowNextStart || _state.isConnected ||
+        (backgroundWorker && (secret == null || secret.isEmpty))) {
+      return;
+    }
+    if (fastRemoteId != null && fastRemoteId.isNotEmpty && bluetoothReady) {
+      _log('> Direct reconnect after authenticated background session');
+      unawaited(connect(
+        BleDevice(name: targetDeviceName, deviceId: fastRemoteId, rssi: 0),
+        automatic: true,
+        connectionTimeout: const Duration(seconds: 5),
+      ));
+    } else {
+      _startAutoScan();
     }
   }
 
@@ -355,7 +414,8 @@ class BLEService {
     await _scanSub?.cancel();
   }
 
-  Future<void> connect(BleDevice bleDevice, {bool automatic = false}) async {
+  Future<void> connect(BleDevice bleDevice, {bool automatic = false,
+      Duration connectionTimeout = const Duration(seconds: 35)}) async {
     if (!bluetoothReady) {
       _scannedDevices.clear();
       _devicesController.add([]);
@@ -377,7 +437,8 @@ class BLEService {
       final device = BluetoothDevice.fromId(bleDevice.deviceId);
       connectingDevice = device;
 
-      await device.connect(autoConnect: false, mtu: null);
+      await device.connect(autoConnect: false, mtu: null,
+          timeout: connectionTimeout);
       if (_backgroundHandoff) {
         await device.disconnect();
         return;
@@ -499,7 +560,11 @@ class BLEService {
   }
 
   // === FOREGROUND SERVICE ===
-  Future<void> startForegroundService() async {
+  Future<void> startForegroundService() =>
+      _foregroundServiceStartFuture ??= _startForegroundService()
+          .whenComplete(() => _foregroundServiceStartFuture = null);
+
+  Future<void> _startForegroundService() async {
     if (!await isBackgroundReconnectEnabled() ||
         !await isAllowNextStartEnabled()) {
       return;
@@ -549,14 +614,20 @@ class BLEService {
   }
 
   Future<void> stopForegroundService() async {
+    await _foregroundServiceStartFuture;
     if (await FlutterForegroundTask.isRunningService) {
       _log('> Stopping foreground service');
       await FlutterForegroundTask.stopService();
     }
   }
 
-  Future<void> handoffToBackground() async {
+  Future<void> handoffToBackground() {
+    _foregroundWanted = false;
     _backgroundHandoff = true;
+    return _queueLifecycle(_performHandoffToBackground);
+  }
+
+  Future<void> _performHandoffToBackground() async {
     _stopAutoScan();
     try {
       await FlutterBluePlus.stopScan();
@@ -590,11 +661,13 @@ class BLEService {
       // The adapter may already be off.
     }
     await _device?.disconnect();
+    _cleanup();
   }
 
   // === AUTO-RECONNECT ===
   void _startAutoScan() {
     if (!_allowNextStart) return;
+    if (_backgroundHandoff) return;
     if (!bluetoothReady) return;
     if (_manualScanActive) return;
     if (_isAutoScanning) return;
@@ -677,12 +750,12 @@ class BLEService {
       _autoScanStartedAt = DateTime.now();
       await FlutterBluePlus.startScan(
         withServices: [Guid(serviceUuid)],
-        timeout: const Duration(seconds: 2),
+        timeout: const Duration(seconds: 3),
       );
 
       // Connect as soon as the scan listener reports a matching service rather
       // than waiting for the entire scan timeout.
-      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
       while (_isAutoScanning &&
           generation == _autoScanGeneration &&
           !_state.isConnected &&
@@ -985,6 +1058,12 @@ class BLEService {
       }
       _state.isAuthenticated = true;
       _rebootRequestedAt = null;
+      if (_device != null && _currentMac.isNotEmpty) {
+        unawaited(_storage.saveBleRemoteId(_currentMac, _device!.remoteId.str)
+            .catchError((Object error) {
+          _log('BLE address cache unavailable: $error');
+        }));
+      }
       final pendingSecret = await _storage.getPendingSecret(_currentMac);
       if (pendingSecret != null && pendingSecret == _deviceSecret) {
         await _storage.saveDeviceSecret(_currentMac, pendingSecret);

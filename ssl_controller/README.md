@@ -39,10 +39,14 @@ The app reconnects while open. Background reconnect is **off by default**;
 the user can enable it from **Settings → Background reconnect** after reading
 the confirmation. When enabled, an Android foreground service reconnects and
 authenticates while the UI is closed. It shows an ongoing notification and
-does not reopen the UI. Turning it off stops the service. The app offers manual
-search, Authenticate, Reboot, Alarm ON/OFF, and phone-side unpair. Reboot keeps
-the board pairing; unpair removes only the phone copy until the physical GPIO
-reset clears the ESP32.
+does not reopen the UI. It briefly says **Preparing to reconnect** after the
+app goes Home, then scans and authenticates. Reopening the app releases that
+background link and authenticates a new visible-app connection. Turning
+background reconnect off stops the service. The app offers manual search,
+Authenticate, Reboot, Alarm ON/OFF, and **Clear Saved Pairings**. Settings
+shows one **Current Device**; older saved credentials are cleared by that
+action. Reboot keeps the board pairing, and clearing phone credentials does
+not clear the ESP32 until its physical GPIO reset.
 The control panel shows Authenticate only before authentication. After it
 succeeds, it shows Reboot and Alarm ON/OFF instead.
 Four different tones identify pairing, unpairing, authenticated connection,

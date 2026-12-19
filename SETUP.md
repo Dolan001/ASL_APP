@@ -71,9 +71,11 @@ for bench testing. Release signing is not yet configured.
    already paired ESP32; an unknown nearby phone can still race during the
    open first-pairing window.
 
-**Reboot** keeps the ESP32 pairing. **Unpair All Devices** removes the phone's
-copy but does not clear the board; repeat the physical GPIO step before
-enrolling again. Leave the GPIO 13–14 wire removed in normal use.
+**Reboot** keeps the ESP32 pairing. **Clear Saved Pairings** removes all saved
+ASL credentials from the phone but does not clear the board. Repeat the
+physical GPIO step before enrolling again. Leave the GPIO 13–14 wire removed
+in normal use. Settings shows the **Current Device** because the app controls
+one ASL device at a time, even if older credentials were saved on the phone.
 
 ## 5. Normal use and troubleshooting
 
@@ -81,9 +83,14 @@ When the app is open it scans and reconnects automatically; **SEARCH
 MANUALLY** and **Authenticate** provide explicit retry paths. Background
 reconnect starts **off**. To use it, open **Settings → Background reconnect**,
 read the confirmation, tap **Enable**, and grant notification permission.
-An ongoing notification then indicates the Android service. When the UI is
-closed, that service scans, reconnects, and authenticates without reopening
-ASL. Turn the switch off to stop the service. Scanning a new QR or unpairing
+An ongoing notification then indicates the Android service. On Home it may
+briefly show **Preparing to reconnect**, then **Searching/Scanning for ASL**,
+then **Authenticated in background**. The preparation interval lets the
+device finish disconnecting the visible app's BLE link. The service recovers
+if the app's Home callback is missed. Opening ASL closes the service's BLE
+link and authenticates a new visible-app connection; it does not transfer the
+live background connection or terminal history. Turn the switch off to stop
+the service. Scanning a new QR or clearing saved pairings
 also disables it. Android **Force stop** stops the service until ASL is opened
 again. The firmware's ignition authorization latch keeps an already authorized
 cycle active until ignition goes low.
@@ -92,6 +99,8 @@ cycle active until ignition goes low.
 |---|---|
 | ADB lists no phone | Unlock Pixel, reconnect USB, enable debugging, accept its prompt, then run `adb devices`. |
 | No `ASL` scan result | Check Bluetooth permissions, board power, service advertising, and whether another phone owns the BLE connection. |
+| Background notification stays **Ready to reconnect** after Home | Confirm both **Background reconnect** and **Allow automatic connection** are on. The current service checks Android's foreground state and should request reconnect even if the UI callback was missed; reopen ASL if the service was stopped by Android. |
+| Background notification stays **Scanning for ASL** | Check Bluetooth and board power. With Power saving sleep ON and ignition LOW, the ESP32 intentionally stops advertising; wake it by ignition or vibration. If sleep is OFF, check the device is advertising and no other BLE client owns the link. |
 | `PAIR_LOCKED` | Check ignition low, reset wire held five seconds and removed, and 90-second window. A previously paired board must be physically reset. |
 | `PAIR_FAIL` | Retry within the window; verify matching QR/firmware and negotiated MTU. Inspect the diagnostic terminal and serial monitor without logging secrets. |
 | `Firmware update required` | Flash the protocol-v3/public-key-pairing firmware; legacy firmware is not compatible. |
