@@ -176,10 +176,14 @@ The service does not launch the UI automatically.
 5. On reopening, the UI asks the worker to disconnect, waits up to five
    seconds for its released flag, then stops the service. The worker clears
    its old GATT and authentication state before publishing that flag. If the
-   previous background session was authenticated, the UI first tries the
-   saved BLE address with a five-second connection timeout. If that attempt
-   fails, or no address is saved, it resumes service-filtered scanning.
-   Normal authentication runs again on the new UI connection.
+   worker held a link, the UI shows **Switching connection to app...** and
+   waits four more seconds for the ESP32 and Android BLE stack to finish
+   closing the old connection. If the previous background session was
+   authenticated, the UI then tries the saved BLE address with a five-second
+   connection timeout. If that attempt fails, or no address is saved, it
+   resumes service-filtered scanning. Connection callbacks and notifications
+   from an older GATT client cannot clear the new client state. Normal
+   authentication runs again on the new UI connection.
 
 This is a **new connection** when the UI opens, not a transfer of the live
 background GATT session or its terminal history. A zero-reconnect handoff
@@ -189,7 +193,8 @@ If background reconnect is off, closing ASL disconnects and stops scans.
 
 **Ready to reconnect when ASL is closed** means the service is running but
 idle while the app is visible. **Preparing to reconnect** is the intentional
-settling period. **Searching/Scanning for ASL** means the worker has no
+background settling period. **Switching connection to app...** is the
+foreground settling period. **Searching/Scanning for ASL** means the worker has no
 authenticated link yet; check Bluetooth, board power, advertising, and the
 device's power saving mode if that state persists. A sleeping ESP32 does not
 advertise and must wake by ignition, vibration, or the recovery wire.
@@ -226,6 +231,13 @@ check made it reconnect. After the four-second settling interval was added,
 the user observed **Authenticated in background** in about 5–10 seconds with
 no repeated reconnect in that test. This is a bench observation, not a
 guaranteed reconnect time or a completed long-duration reliability test.
+In a later Pixel test, reopening directly after a background connection
+produced an Android GATT disconnect during service discovery and a long
+retry. The foreground settling interval and old-client callback guard were
+added to address that sequence. With GPIO 27 LOW and power saving OFF, two
+consecutive Home-to-app cycles then stayed authenticated after reopening;
+the user observed background authentication in about 5–10 seconds without
+a long retry. Longer and adverse-condition testing remains open.
 Switch-off, swipe-away, screen-off, Bluetooth loss, and OS service-stop recovery
 need separate acceptance checks. A user-initiated Android **Force stop**,
 revoked Bluetooth permission, disabled Bluetooth, or an OS decision to stop the service prevents continued reconnect

@@ -41,7 +41,8 @@ the confirmation. When enabled, an Android foreground service reconnects and
 authenticates while the UI is closed. It shows an ongoing notification and
 does not reopen the UI. It briefly says **Preparing to reconnect** after the
 app goes Home, then scans and authenticates. Reopening the app releases that
-background link and authenticates a new visible-app connection. Turning
+background link, briefly shows **Switching connection to app...**, and
+authenticates a new visible-app connection. Turning
 background reconnect off stops the service. The app offers manual search,
 Authenticate, Reboot, Alarm ON/OFF, and **Clear Saved Pairings**. Settings
 shows one **Current Device**; older saved credentials are cleared by that

@@ -88,7 +88,8 @@ briefly show **Preparing to reconnect**, then **Searching/Scanning for ASL**,
 then **Authenticated in background**. The preparation interval lets the
 device finish disconnecting the visible app's BLE link. The service recovers
 if the app's Home callback is missed. Opening ASL closes the service's BLE
-link and authenticates a new visible-app connection; it does not transfer the
+link, briefly shows **Switching connection to app...**, and authenticates a
+new visible-app connection; it does not transfer the
 live background connection or terminal history. Turn the switch off to stop
 the service. Scanning a new QR or clearing saved pairings
 also disables it. Android **Force stop** stops the service until ASL is opened

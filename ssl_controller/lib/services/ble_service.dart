@@ -270,12 +270,15 @@ class BLEService {
       // The service and visible app use separate Flutter engines. Release the
       // service connection before the visible engine attempts a direct link.
       var backgroundWasAuthenticated = false;
+      var backgroundHadLink = false;
       if (!backgroundWorker) {
         if (await FlutterForegroundTask.isRunningService) {
           final prefs = await SharedPreferences.getInstance();
           await prefs.reload();
           backgroundWasAuthenticated =
               prefs.getBool('asl_background_authenticated') ?? false;
+          backgroundHadLink = backgroundWasAuthenticated ||
+              !(prefs.getBool('asl_background_released') ?? true);
           // Ask the worker to close its GATT client before the UI opens one.
           // stopService() can return before its onDestroy disconnect completes.
           await _setReconnectRequested(false);
@@ -289,6 +292,13 @@ class BLEService {
         }
         await stopForegroundService();
         await _setReconnectRequested(false);
+        if (backgroundHadLink && _foregroundWanted) {
+          // The Android client can report disconnected before the ESP32 has
+          // finished closing its link. A new GATT client during that interval
+          // can appear connected, then immediately fail service discovery.
+          _updateStatus('Switching connection to app...');
+          await Future.delayed(const Duration(seconds: 4));
+        }
       }
       mac = await _storage.getPairedMac();
       if (mac != null && mac.isNotEmpty) {
@@ -450,6 +460,7 @@ class BLEService {
 
       _connSub?.cancel();
       _connSub = device.connectionState.listen((state) {
+        if (!identical(_device, device)) return;
         if (state == BluetoothConnectionState.disconnected) {
           _updateStatus('Disconnected — reconnecting...');
           _log('< Disconnected');
@@ -484,6 +495,7 @@ class BLEService {
       // envelope from the previous session before AUTH_OK has been verified.
       _notifySub = _notifyChar!.onValueReceived.listen((value) {
         _notificationQueue = _notificationQueue.then((_) async {
+          if (!identical(_device, device)) return;
           await _handleNotification(value);
         }).catchError((Object error, StackTrace stack) {
           _log('ERROR: Notification handler failed: $error');
