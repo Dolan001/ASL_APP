@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -28,12 +29,98 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _backgroundReconnectEnabled = false;
   bool _backgroundPreferenceLoaded = false;
   bool _backgroundPreferenceBusy = false;
+  bool _powerSavingEnabled = false;
+  bool _powerSavingKnown = false;
+  bool _powerSavingBusy = false;
+  bool _authenticated = false;
+  StreamSubscription? _stateSubscription;
 
   @override
   void initState() {
     super.initState();
     _loadBackgroundPreference();
     _loadSafetyPreferences();
+    _authenticated = _ble.currentState.isAuthenticated;
+    _stateSubscription = _ble.stateStream.listen((state) {
+      if (!mounted) return;
+      final newlyAuthenticated = state.isAuthenticated && !_authenticated;
+      setState(() {
+        _authenticated = state.isAuthenticated;
+        if (!state.isAuthenticated) _powerSavingKnown = false;
+      });
+      if (newlyAuthenticated) unawaited(_refreshPowerSavingMode());
+    });
+    if (_authenticated) unawaited(_refreshPowerSavingMode());
+  }
+
+  @override
+  void dispose() {
+    _stateSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refreshPowerSavingMode() async {
+    if (_powerSavingBusy || !_authenticated) return;
+    setState(() => _powerSavingBusy = true);
+    try {
+      final enabled = await _ble.getPowerSavingMode();
+      if (mounted && _authenticated) {
+        setState(() {
+          _powerSavingEnabled = enabled;
+          _powerSavingKnown = true;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not read device power setting: $error'),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _powerSavingBusy = false);
+    }
+  }
+
+  Future<void> _changePowerSavingMode(bool enabled) async {
+    if (enabled) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Enable power saving sleep?'),
+          content: const Text(
+            'After ignition is off for five seconds, the device will '
+            'disconnect and sleep. '
+            'Your phone cannot find or wake it over Bluetooth. Ignition or '
+            'vibration must wake it before you can reconnect or turn this '
+            'setting off.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Enable'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() => _powerSavingBusy = true);
+    try {
+      final actual = await _ble.setPowerSavingMode(enabled);
+      if (mounted) setState(() => _powerSavingEnabled = actual);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not change device power setting: $error'),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _powerSavingBusy = false);
+    }
   }
 
   Future<void> _loadSafetyPreferences() async {
@@ -226,6 +313,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
               const SizedBox(height: 8),
               SwitchListTile(
+                title: const Text('Power saving sleep'),
+                subtitle: Text(_authenticated
+                    ? 'Five seconds after ignition goes off, the device '
+                        'disconnects and sleeps. Bluetooth cannot wake it; '
+                        'ignition or vibration must.'
+                    : 'Connect and authenticate to read or change this device '
+                        'setting. A sleeping device requires a physical wake.'),
+                value: _powerSavingEnabled,
+                onChanged: isPaired && _authenticated && _powerSavingKnown &&
+                        !_powerSavingBusy
+                    ? _changePowerSavingMode
+                    : null,
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
                 title: const Text('Lock app with biometric or phone PIN'),
                 subtitle: const Text(
                     'Require phone authentication when opening ASL. '
@@ -252,7 +354,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Unpairing removes this phone’s secret. To pair again, scan the public-key QR and physically reset pairing on the ESP32.',
+                'Unpairing removes this phone’s secret. To pair again, scan the public-key QR and use the physical pairing reset on the device.',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
               const SizedBox(height: 12),
@@ -297,9 +399,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Unpair All Devices?'),
         content: const Text(
-          'This removes the secret from this phone. The ESP32 keeps its copy '
-          'until you hold GPIO 13 connected to GPIO 14 for 5 seconds while '
-          'ignition is off. Then scan the public-key QR and pair again.\n\n'
+          'This removes the secret from this phone. The device keeps its copy '
+          'until you use its physical pairing reset with ignition off. Then '
+          'scan the public-key QR and pair again.\n\n'
           'Are you sure?',
         ),
         actions: [

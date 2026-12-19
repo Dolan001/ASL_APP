@@ -24,8 +24,11 @@ class BLEService {
   StreamSubscription? _notifySub;
   StreamSubscription? _connSub;
   StreamSubscription? _scanSub;
+  StreamSubscription<BluetoothAdapterState>? _adapterSub;
   Timer? _verificationTimeout;
   Timer? _authenticationTimeout;
+  Timer? _rebootReconnectTimer;
+  DateTime? _rebootRequestedAt;
 
   final _stateController = StreamController<DeviceState>.broadcast();
   Stream<DeviceState> get stateStream => _stateController.stream;
@@ -67,14 +70,21 @@ class BLEService {
   bool _isAutoScanning = false;
   bool _autoScanCycleRunning = false;
   int _autoScanGeneration = 0;
+  DateTime? _autoScanStartedAt;
+  int _manualScanGeneration = 0;
+  bool _manualScanActive = false;
   bool _backgroundHandoff = false;
   bool _isBackgroundWorker = false;
   bool _justPaired = false;
   bool _isUnpairing = false;
   bool _connectionInProgress = false;
+  int _automaticConnectionFailures = 0;
   String? _lastConnectionError;
   String? get lastConnectionError => _lastConnectionError;
+  bool get bluetoothReady =>
+      FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on;
   bool _allowNextStart = false;
+  Completer<bool?>? _powerSavingReply;
   Future<void> _notificationQueue = Future<void>.value();
   final EventSoundService _sounds = EventSoundService();
 
@@ -170,6 +180,34 @@ class BLEService {
     }
   }
 
+  void _observeBluetoothAdapter() {
+    _adapterSub ??= FlutterBluePlus.adapterState.listen((adapter) {
+      if (adapter == BluetoothAdapterState.on) {
+        _lastConnectionError = null;
+        if (!_state.isConnected && !_backgroundHandoff) {
+          _updateStatus(_allowNextStart
+              ? 'Bluetooth ready; reconnecting...'
+              : 'Bluetooth ready');
+          _startAutoScan();
+        }
+        return;
+      }
+      _stopAutoScan();
+      _manualScanActive = false;
+      _manualScanGeneration++;
+      _scannedDevices.clear();
+      _aslServiceDeviceIds.clear();
+      _devicesController.add([]);
+      _lastConnectionError = null;
+      if (_state.isConnected) _cleanup();
+      _updateStatus(adapter == BluetoothAdapterState.off
+          ? 'Turn on Bluetooth to connect'
+          : adapter == BluetoothAdapterState.unauthorized
+              ? 'Allow Bluetooth access to connect'
+              : 'Waiting for Bluetooth...');
+    });
+  }
+
   Future<void> _setReconnectRequested(bool requested) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('asl_should_reconnect', requested);
@@ -199,6 +237,7 @@ class BLEService {
   // === Initialize memory cache from persistent storage ===
   Future<void> initializeFromStorage({bool backgroundWorker = false}) async {
     _isBackgroundWorker = backgroundWorker;
+    _observeBluetoothAdapter();
     _allowNextStart = await isAllowNextStartEnabled();
     _backgroundHandoff = false;
     // The foreground UI owns BLE while visible. The service isolate takes
@@ -233,19 +272,32 @@ class BLEService {
   }
 
   Future<void> startScan() async {
+    if (!bluetoothReady) {
+      _scannedDevices.clear();
+      _devicesController.add([]);
+      _updateStatus('Turn on Bluetooth to search');
+      return;
+    }
+    // A manual search owns the scanner for its full timeout. Otherwise the
+    // periodic reconnect scan can stop it and replace its results mid-search.
+    _stopAutoScan();
+    final manualGeneration = ++_manualScanGeneration;
+    _manualScanActive = true;
+    await FlutterBluePlus.stopScan();
+    await _scanSub?.cancel();
     _scannedDevices.clear();
     _aslServiceDeviceIds.clear();
     _devicesController.add([]);
     _updateStatus('Scanning...');
     _log('> Scan started...');
+    final scanStartedAt = DateTime.now();
 
-    await FlutterBluePlus.startScan(
-      timeout: const Duration(seconds: 5),
-    );
-
-    _scanSub?.cancel();
-    _scanSub = FlutterBluePlus.scanResults.listen((results) {
+    _scanSub = FlutterBluePlus.onScanResults.listen((results) {
+      if (!_manualScanActive || manualGeneration != _manualScanGeneration) {
+        return;
+      }
       for (var r in results) {
+        if (r.timeStamp.isBefore(scanStartedAt)) continue;
         final name = r.device.platformName.isNotEmpty
             ? r.device.platformName
             : r.advertisementData.advName;
@@ -271,14 +323,45 @@ class BLEService {
       }
       _devicesController.add(List.from(_scannedDevices));
     });
+    try {
+      await FlutterBluePlus.startScan(
+        timeout: const Duration(seconds: 5),
+      );
+    } catch (_) {
+      _manualScanActive = false;
+      _startAutoScan();
+      rethrow;
+    }
+    unawaited(Future<void>.delayed(const Duration(seconds: 5), () {
+      if (manualGeneration != _manualScanGeneration) return;
+      _manualScanActive = false;
+      if (!_state.isConnected) _startAutoScan();
+    }));
+    unawaited(Future<void>.delayed(const Duration(seconds: 15), () {
+      if (manualGeneration != _manualScanGeneration || _state.isConnected ||
+          _isAutoScanning) {
+        return;
+      }
+      _scannedDevices.clear();
+      _aslServiceDeviceIds.clear();
+      _devicesController.add([]);
+    }));
   }
 
   Future<void> stopScan() async {
+    _manualScanActive = false;
+    _manualScanGeneration++;
     await FlutterBluePlus.stopScan();
-    _scanSub?.cancel();
+    await _scanSub?.cancel();
   }
 
-  Future<void> connect(BleDevice bleDevice) async {
+  Future<void> connect(BleDevice bleDevice, {bool automatic = false}) async {
+    if (!bluetoothReady) {
+      _scannedDevices.clear();
+      _devicesController.add([]);
+      _updateStatus('Turn on Bluetooth to connect');
+      return;
+    }
     if (_connectionInProgress) return;
     _connectionInProgress = true;
     _lastConnectionError = null;
@@ -289,6 +372,7 @@ class BLEService {
     _stopAutoScan(); // Stop auto-scan when manually connecting
 
     BluetoothDevice? connectingDevice;
+    var retryAutoScan = false;
     try {
       final device = BluetoothDevice.fromId(bleDevice.deviceId);
       connectingDevice = device;
@@ -347,6 +431,7 @@ class BLEService {
 
       _state.isConnected = true;
       _state.isAuthenticated = false;
+      _automaticConnectionFailures = 0;
       if (!_isBackgroundWorker) await _setReconnectRequested(false);
       _updateStatus('Connected - Verifying device...');
       _log('< Connected');
@@ -381,14 +466,36 @@ class BLEService {
       _commandChar = null;
       _notifyChar = null;
       _state.isConnected = false;
-      _updateStatus('Connection failed: $e');
-      _log('ERROR: Connection failed: $e');
-      if (!_backgroundHandoff && _allowNextStart) {
-        _startAutoScan(); // Restart auto-scan on connection failure
+      retryAutoScan = bluetoothReady && !_backgroundHandoff && _allowNextStart;
+      if (!bluetoothReady) {
+        _lastConnectionError = null;
+        _scannedDevices.clear();
+        _devicesController.add([]);
+        _updateStatus('Turn on Bluetooth to connect');
+        _log('Bluetooth turned off during connection: $e');
+      } else if (automatic && retryAutoScan) {
+        _automaticConnectionFailures++;
+        if (_automaticConnectionFailures < 3) {
+          final rebooting = _rebootRequestedAt != null &&
+              DateTime.now().difference(_rebootRequestedAt!) <
+                  const Duration(seconds: 12);
+          _updateStatus(rebooting
+              ? 'Device rebooting; reconnecting...'
+              : 'Reconnecting...');
+          _log('Auto connection delayed: $e; retrying');
+        } else {
+          _updateStatus('Connection failed: $e');
+          _log('ERROR: Connection failed after '
+              '$_automaticConnectionFailures automatic attempts: $e');
+        }
+      } else {
+        _updateStatus('Connection failed: $e');
+        _log('ERROR: Connection failed: $e');
       }
     } finally {
       _connectionInProgress = false;
     }
+    if (retryAutoScan) _startAutoScan();
   }
 
   // === FOREGROUND SERVICE ===
@@ -488,16 +595,35 @@ class BLEService {
   // === AUTO-RECONNECT ===
   void _startAutoScan() {
     if (!_allowNextStart) return;
+    if (!bluetoothReady) return;
+    if (_manualScanActive) return;
     if (_isAutoScanning) return;
     if (_lastKnownMac.isEmpty) return;
+    final rebootedAt = _rebootRequestedAt;
+    if (rebootedAt != null) {
+      final wait = rebootedAt.add(const Duration(seconds: 3))
+          .difference(DateTime.now());
+      if (wait > Duration.zero) {
+        _rebootReconnectTimer?.cancel();
+        _updateStatus('Device rebooting; reconnecting...');
+        _rebootReconnectTimer = Timer(wait, () {
+          _rebootReconnectTimer = null;
+          _startAutoScan();
+        });
+        return;
+      }
+    }
 
     _isAutoScanning = true;
     _autoScanTimer?.cancel();
 
     // Set up scan results listener so _scannedDevices gets populated
     _scanSub?.cancel();
-    _scanSub = FlutterBluePlus.scanResults.listen((results) {
+    _scanSub = FlutterBluePlus.onScanResults.listen((results) {
+      final scanStartedAt = _autoScanStartedAt;
+      if (scanStartedAt == null) return;
       for (var r in results) {
+        if (r.timeStamp.isBefore(scanStartedAt)) continue;
         final name = r.device.platformName.isNotEmpty
             ? r.device.platformName
             : r.advertisementData.advName;
@@ -519,7 +645,9 @@ class BLEService {
           _scannedDevices.add(device);
         }
       }
-      _devicesController.add(List.from(_scannedDevices));
+      if (_scannedDevices.isNotEmpty) {
+        _devicesController.add(List.from(_scannedDevices));
+      }
     });
 
     // Do not wait for the first periodic tick. Start immediately, then retry
@@ -531,7 +659,8 @@ class BLEService {
   }
 
   Future<void> _runAutoScanCycle() async {
-    if (_state.isConnected || !_isAutoScanning || _autoScanCycleRunning) {
+    if (!bluetoothReady || _state.isConnected || !_isAutoScanning ||
+        _autoScanCycleRunning) {
       return;
     }
     _autoScanCycleRunning = true;
@@ -545,6 +674,7 @@ class BLEService {
 
       await FlutterBluePlus.stopScan();
       if (!_isAutoScanning || generation != _autoScanGeneration) return;
+      _autoScanStartedAt = DateTime.now();
       await FlutterBluePlus.startScan(
         withServices: [Guid(serviceUuid)],
         timeout: const Duration(seconds: 2),
@@ -567,7 +697,7 @@ class BLEService {
           if (!_isAutoScanning || generation != _autoScanGeneration) return;
           _log('> ASL found via auto-scan! Auto-connecting...');
           await FlutterBluePlus.stopScan();
-          await connect(asl);
+          await connect(asl, automatic: true);
           return;
         }
         await Future.delayed(const Duration(milliseconds: 100));
@@ -575,10 +705,16 @@ class BLEService {
     } catch (error) {
       _log('Reconnect scan failed: $error');
     } finally {
-      try {
-        await FlutterBluePlus.stopScan();
-      } catch (_) {
-        // Bluetooth may have been switched off during the scan.
+      if (generation == _autoScanGeneration && !_state.isConnected &&
+          _scannedDevices.isEmpty) {
+        _devicesController.add([]);
+      }
+      if (generation == _autoScanGeneration && !_manualScanActive) {
+        try {
+          await FlutterBluePlus.stopScan();
+        } catch (_) {
+          // Bluetooth may have been switched off during the scan.
+        }
       }
       _autoScanCycleRunning = false;
     }
@@ -586,6 +722,9 @@ class BLEService {
 
   void _stopAutoScan() {
     _isAutoScanning = false;
+    _rebootReconnectTimer?.cancel();
+    _rebootReconnectTimer = null;
+    _autoScanStartedAt = null;
     _autoScanGeneration++;
     _autoScanTimer?.cancel();
     _autoScanTimer = null;
@@ -845,6 +984,7 @@ class BLEService {
         return;
       }
       _state.isAuthenticated = true;
+      _rebootRequestedAt = null;
       final pendingSecret = await _storage.getPendingSecret(_currentMac);
       if (pendingSecret != null && pendingSecret == _deviceSecret) {
         await _storage.saveDeviceSecret(_currentMac, pendingSecret);
@@ -861,7 +1001,14 @@ class BLEService {
       if (securePayload &&
           RegExp(r'^[0-9a-f]{32}$').hasMatch(nonce) &&
           await isAllowNextStartEnabled()) {
-        await sendCommand('authorize_start:$nonce');
+        await sendCommand('authorize_start:$nonce', automatic: true);
+      }
+    } else if (securePayload && msg.startsWith('POWER_SAVE:')) {
+      final reply = _powerSavingReply;
+      if (reply != null && !reply.isCompleted) {
+        reply.complete(msg == 'POWER_SAVE:ON'
+            ? true
+            : msg == 'POWER_SAVE:OFF' ? false : null);
       }
     } else if (msg == 'START_AUTHORIZED') {
       _updateStatus('Ignition authorized for this cycle');
@@ -992,7 +1139,7 @@ class BLEService {
     }
   }
 
-  Future<void> sendCommand(String cmd) async {
+  Future<void> sendCommand(String cmd, {bool automatic = false}) async {
     if (_commandChar == null) {
       _updateStatus('Not connected');
       return;
@@ -1010,6 +1157,11 @@ class BLEService {
       _updateStatus('Secure command already in progress');
       return;
     }
+    if (!bluetoothReady || _device?.isConnected != true) {
+      _log('Secure command skipped because BLE disconnected: $cmd');
+      if (_state.isConnected) _cleanup();
+      return;
+    }
 
     _isSendingSecureCommand = true;
     try {
@@ -1022,14 +1174,62 @@ class BLEService {
         sequence: sequence,
       );
       _log('> [secure] $cmd');
+      if (!bluetoothReady || _device?.isConnected != true ||
+          !_state.isAuthenticated) {
+        _log('Secure command canceled during disconnect: $cmd');
+        return;
+      }
+      if (cmd == 'factoryreset') _rebootRequestedAt = DateTime.now();
       await _sendPlain(envelope);
       _nextClientSequence++;
     } catch (error) {
-      _updateStatus('Secure command failed');
-      _log('ERROR: Secure command failed: $error');
+      final linkLost = !bluetoothReady || _device?.isConnected != true ||
+          !_state.isConnected;
+      if (automatic || linkLost) {
+        _log('Secure command interrupted; reconnecting: $error');
+      } else {
+        _updateStatus('Command delivery failed; reconnecting...');
+        _log('ERROR: Command delivery failed: $error');
+      }
+      if (_state.isConnected) unawaited(disconnect());
     } finally {
       _isSendingSecureCommand = false;
     }
+  }
+
+  Future<bool> _requestPowerSavingMode(String command) async {
+    if (!_state.isConnected || !_state.isAuthenticated ||
+        _sessionKey == null || _commandChar == null) {
+      throw StateError('Connect and authenticate to change power saving.');
+    }
+    if (_powerSavingReply != null || _isSendingSecureCommand) {
+      throw StateError('Another secure command is in progress.');
+    }
+    final reply = Completer<bool?>();
+    _powerSavingReply = reply;
+    try {
+      await sendCommand(command);
+      final enabled = await reply.future.timeout(const Duration(seconds: 5));
+      if (enabled == null) {
+        throw StateError('Device could not save the power setting.');
+      }
+      return enabled;
+    } on TimeoutException {
+      throw StateError('Device did not confirm the power setting.');
+    } finally {
+      if (identical(_powerSavingReply, reply)) _powerSavingReply = null;
+    }
+  }
+
+  Future<bool> getPowerSavingMode() => _requestPowerSavingMode('sleep:status');
+
+  Future<bool> setPowerSavingMode(bool enabled) async {
+    final actual = await _requestPowerSavingMode(
+        enabled ? 'sleep:on' : 'sleep:off');
+    if (actual != enabled) {
+      throw StateError('Device reported a different power setting.');
+    }
+    return actual;
   }
 
   // Send plaintext
@@ -1040,6 +1240,10 @@ class BLEService {
   }
 
   void _cleanup() {
+    final powerSavingReply = _powerSavingReply;
+    if (powerSavingReply != null && !powerSavingReply.isCompleted) {
+      powerSavingReply.complete(null);
+    }
     final wasAuthenticated = _state.isAuthenticated;
     if (wasAuthenticated && !_backgroundHandoff && !_isUnpairing) {
       _sounds.play(ASLSoundEvent.disconnect);
@@ -1052,6 +1256,17 @@ class BLEService {
     _expectedPairReceipt = null;
     _negotiatedMtu = 23;
     _clearSecureSession();
+    _lastConnectionError = null;
+    _scannedDevices.clear();
+    _aslServiceDeviceIds.clear();
+    _devicesController.add([]);
+    unawaited(_notifySub?.cancel());
+    unawaited(_connSub?.cancel());
+    _notifySub = null;
+    _connSub = null;
+    _device = null;
+    _commandChar = null;
+    _notifyChar = null;
     _verificationTimeout?.cancel();
     _authenticationTimeout?.cancel();
     // Robustly preserve cache: if we know the current MAC, keep it
@@ -1065,7 +1280,7 @@ class BLEService {
     _state = DeviceState(
       statusMessage: _protocolMismatch
           ? 'Firmware update required: start-control protocol v4 is not available.'
-          : 'Disconnected',
+          : bluetoothReady ? 'Disconnected' : 'Turn on Bluetooth to connect',
     );
     _currentMac = '';
     _deviceSecret = null;
@@ -1082,13 +1297,20 @@ class BLEService {
   Future<void> disconnect() async {
     _stopAutoScan();
     if (_device != null) {
-      await _device!.disconnect();
+      try {
+        await _device!.disconnect();
+      } catch (error) {
+        _log('Disconnect during Bluetooth transition: $error');
+      }
     }
     _cleanup();
   }
 
   void dispose() {
     _stopAutoScan();
+    _adapterSub?.cancel();
+    _manualScanActive = false;
+    _manualScanGeneration++;
     _notifySub?.cancel();
     _connSub?.cancel();
     _scanSub?.cancel();

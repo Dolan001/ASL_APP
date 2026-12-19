@@ -311,7 +311,8 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
                   ),
                 const SizedBox(height: 12),
                 ElevatedButton.icon(
-                  onPressed: _state.statusMessage == 'Connecting...'
+                  onPressed: !_ble.bluetoothReady ||
+                          _state.statusMessage == 'Connecting...'
                       ? null
                       : () => _ble.startScan(),
                   icon: const Icon(Icons.search),
@@ -337,7 +338,8 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
                 title: Text(d.name),
                 subtitle: Text('RSSI: ${d.rssi} dBm'),
                 trailing: ElevatedButton(
-                  onPressed: _state.statusMessage == 'Connecting...'
+                  onPressed: !_ble.bluetoothReady ||
+                          _state.statusMessage == 'Connecting...'
                       ? null
                       : () async {
                     await _ble.stopScan();
@@ -464,9 +466,8 @@ class _ControlPanelScreenState extends State<ControlPanelScreen>
       builder: (context) => AlertDialog(
         title: const Text('Reboot Device?'),
         content: const Text(
-            'This reboots the ESP32 and keeps its pairing. To clear pairing, '
-            'hold GPIO 13 connected to GPIO 14 for 5 seconds while ignition '
-            'is off.'),
+            'This reboots the device and keeps its pairing. To clear pairing, '
+            'use the physical pairing reset on the device.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),
