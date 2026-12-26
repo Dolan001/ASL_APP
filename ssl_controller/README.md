@@ -1,5 +1,8 @@
 # ASL Controller
 
+Start with the [repository README](../README.md) for the current build,
+pairing, settings, and troubleshooting guide.
+
 Flutter controller for the ASL ESP32 firmware. The app uses a public-key QR
 for first pairing, then authenticates each BLE session and encrypts commands
 with the protocol-v3 channel. The Pixel 7 and bench ESP32 completed first
@@ -35,7 +38,8 @@ in `../branding/`.
    verifies the receipt before starting normal authentication. Wait for
    **Authenticated**. Scanning a QR by itself only saves public identity.
 
-The app reconnects while open. Background reconnect is **off by default**;
+With **Allow automatic connection** on, the app reconnects while open.
+Background reconnect is **off by default**;
 the user can enable it from **Settings → Background reconnect** after reading
 the confirmation. When enabled, an Android foreground service reconnects and
 authenticates while the UI is closed. It shows an ongoing notification and
